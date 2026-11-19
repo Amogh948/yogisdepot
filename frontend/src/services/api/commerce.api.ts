@@ -67,7 +67,7 @@ export const ordersApi = {
   }) => unwrap<Record<string, unknown>>(api.get("/orders/quote", { params })),
   create: (payload: {
     addressId: string;
-    paymentMethod: "cod" | "square" | "mock_online";
+    paymentMethod: "cod" | "square" | "mock_online" | "interac";
     deliverySpeed?: "standard" | "superfast";
     couponCode?: string;
     scratchRewardId?: string;

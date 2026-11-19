@@ -46,10 +46,12 @@ export function OrderSuccessPage() {
 
   const data = order.data?.data;
   const isCod = data?.paymentMethod === "cod";
+  const isInterac = data?.paymentMethod === "interac";
   const isPaid = data?.paymentStatus === "paid";
-  const isProcessing = Boolean(data && !isCod && data.paymentStatus === "pending");
+  const isInteracPending = Boolean(isInterac && data?.paymentStatus === "pending");
+  const isProcessing = Boolean(data && !isCod && !isInterac && data.paymentStatus === "pending");
   const isFailed = data?.paymentStatus === "failed";
-  const isConfirmedSuccess = Boolean(data && (isPaid || isCod) && !isFailed && !isProcessing);
+  const isConfirmedSuccess = Boolean(data && (isPaid || isCod) && !isFailed && !isProcessing && !isInteracPending);
 
   // Latch celebration once so remounts/refetches cannot restart or cancel mid-ride.
   useEffect(() => {
@@ -96,7 +98,7 @@ export function OrderSuccessPage() {
           orderNumber={data.orderNumber}
           orderId={resolvedId}
           deliveryNote={`${deliveryNote} · Total ${formatCad(data.total)} · ${
-            isCod ? "Cash on delivery" : "Paid online"
+            isCod ? "Cash on delivery" : isInterac ? "Interac e-Transfer" : "Paid online"
           }`}
           playCelebration={playCelebration}
         />
@@ -126,14 +128,22 @@ export function OrderSuccessPage() {
           )}
         </div>
         <h1 className="mt-5 font-display text-3xl text-yd-forest">
-          {isProcessing ? "Payment processing" : isFailed ? "Payment not confirmed" : "Order placed successfully!"}
+          {isInteracPending
+            ? "Pending payment verification"
+            : isProcessing
+              ? "Payment processing"
+              : isFailed
+                ? "Payment not confirmed"
+                : "Order placed successfully!"}
         </h1>
         <p className="mt-2 text-sm text-yd-muted">
-          {isProcessing
-            ? "Your card payment is still being confirmed. This page updates automatically."
-            : isFailed
-              ? "We could not confirm this payment. Your cart items may still be available — try checkout again."
-              : "Thank you. Your pantry favourites are being prepared."}
+          {isInteracPending
+            ? "Send your Interac e-Transfer now. Your order will not be processed until we manually verify the payment."
+            : isProcessing
+              ? "Your card payment is still being confirmed. This page updates automatically."
+              : isFailed
+                ? "We could not confirm this payment. Your cart items may still be available — try checkout again."
+                : "Thank you. Your pantry favourites are being prepared."}
         </p>
         <div className="mt-5 rounded-[12px] bg-yd-green/10 px-4 py-3 text-left">
           <p className="text-sm font-semibold text-yd-ink">{data.orderNumber}</p>

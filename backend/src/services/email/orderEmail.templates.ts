@@ -132,6 +132,8 @@ export function paymentMethodLabel(input: {
 }): string {
   const last4 = input.cardLast4 && /^\d{4}$/.test(input.cardLast4) ? input.cardLast4 : "";
   if (input.paymentMethod === "cod") return "Cash on delivery";
+  if (input.paymentMethod === "interac") return "Interac e-Transfer";
+  if (input.paymentMethod === "manual") return "Manual / phone order";
   const brand = cardBrandLabel(input.cardBrand);
   if (last4) return `${brand} ending in ${last4}`;
   if (input.paymentMethod === "mock_online") return "Card (test checkout)";

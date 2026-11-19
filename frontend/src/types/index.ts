@@ -207,7 +207,7 @@ export interface Order {
   };
   coupon?: { code: string; amount: number; amountCents?: number };
   shippingAddress: Address;
-  paymentMethod: "cod" | "square" | "mock_online" | "razorpay";
+  paymentMethod: "cod" | "square" | "mock_online" | "razorpay" | "interac" | "manual";
   paymentStatus: string;
   orderStatus: OrderStatus;
   trackingNumber?: string;

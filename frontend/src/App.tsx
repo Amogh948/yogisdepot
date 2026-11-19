@@ -38,6 +38,7 @@ import {
   AdminReviewsPage,
   AdminSettingsPage,
 } from "./pages/admin/AdminPages";
+import { AdminCreateOrderPage } from "./pages/admin/AdminCreateOrderPage";
 import { AdminMerchandisingFormPage, AdminMerchandisingPage, AdminFestivalFormPage, AdminFestivalsPage } from "./pages/admin/AdminMerchandisingPages";
 import { AdminAnalyticsPage, AdminDashboardPage } from "./pages/admin/AdminDashboardPage";
 import { AdminBrandFormPage, AdminBrandsPage } from "./pages/admin/AdminBrandPages";
@@ -129,6 +130,7 @@ export default function App() {
           <Route path="categories/new" element={<AdminCategoryDetailPage />} />
           <Route path="categories/:id" element={<AdminCategoryDetailPage />} />
           <Route path="orders" element={<AdminOrdersPage />} />
+          <Route path="orders/new" element={<AdminCreateOrderPage />} />
           <Route path="orders/:id" element={<AdminOrderDetailPage />} />
           <Route path="customers" element={<AdminCustomersPage />} />
           <Route path="customers/:id" element={<AdminCustomerFormPage />} />

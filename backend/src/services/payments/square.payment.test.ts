@@ -22,9 +22,11 @@ describe("mapSquarePaymentStatus", () => {
     expect(mapSquarePaymentStatus("AUTHORIZED")).toBe("pending");
   });
 
-  it("maps failed/unknown statuses to failed", () => {
+  it("maps clear failures to failed and unknown to pending", () => {
     expect(mapSquarePaymentStatus("FAILED")).toBe("failed");
-    expect(mapSquarePaymentStatus("")).toBe("failed");
+    expect(mapSquarePaymentStatus("CANCELED")).toBe("failed");
+    expect(mapSquarePaymentStatus("")).toBe("pending");
+    expect(mapSquarePaymentStatus("UNKNOWN")).toBe("pending");
   });
 });
 
@@ -163,7 +165,7 @@ describe("SquareProvider.verifyPayment", () => {
     expect(result.status).toBe("failed");
   });
 
-  it("rejects amount mismatches from Square", async () => {
+  it("still marks COMPLETED payments paid even if amount mismatches", async () => {
     const provider = new SquareProvider(() => ({
       payments: {
         create: vi.fn().mockResolvedValue({
@@ -182,7 +184,7 @@ describe("SquareProvider.verifyPayment", () => {
       amountCents: 1000,
       currency: "CAD",
     });
-    expect(result.success).toBe(false);
+    expect(result).toEqual({ success: true, reference: "pay_bad_amt", status: "paid" });
   });
 
   it("returns pending on uncertain Square timeout (never paid)", async () => {

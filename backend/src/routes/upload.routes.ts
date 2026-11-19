@@ -17,7 +17,7 @@ export const paymentRoutes = Router();
 paymentRoutes.get(
   "/config",
   asyncHandler(async (_req: Request, res: Response) => {
-    sendSuccess(res, PaymentService.publicConfig(), "Payment config fetched");
+    sendSuccess(res, await PaymentService.publicConfig(), "Payment config fetched");
   }),
 );
 

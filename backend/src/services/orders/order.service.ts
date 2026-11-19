@@ -14,9 +14,11 @@ import { BadRequestError, ForbiddenError, NotFoundError } from "../../errors/App
 import { Address } from "../../models/Address";
 import { Cart } from "../../models/Cart";
 import { CouponRedemption } from "../../models/CouponRedemption";
-import { Order, OrderDocument } from "../../models/Order";
+import { Order, OrderDocument, ShippingAddressSnapshot } from "../../models/Order";
 import { Product } from "../../models/Product";
+import { User } from "../../models/User";
 import { Vendor } from "../../models/Vendor";
+import type { AdminOrderPaymentMethod, OrderPaymentMethod } from "../../config/constants";
 import { nextOrderNumber } from "../../utils/businessIds";
 import { logger } from "../../utils/logger";
 import { CAD_CURRENCY } from "../../utils/money";
@@ -74,6 +76,31 @@ export const orderService = {
     }
   },
 
+  async reconcileSquarePayment(order: OrderDocument): Promise<OrderDocument | null> {
+    if (order.paymentMethod !== "square" || order.paymentStatus === "paid") {
+      return order.paymentStatus === "paid" ? order : null;
+    }
+    const provider = new SquareProvider();
+    const candidates = [order.transactionId, order.paymentReference].filter(Boolean) as string[];
+    for (const candidate of candidates) {
+      const live = await provider.getPayment(candidate);
+      if (!live) continue;
+      const status = String(live.status || "").toUpperCase();
+      if (status === "COMPLETED" || status === "APPROVED") {
+        if (order.orderStatus === "cancelled") {
+          order.orderStatus = "pending";
+          order.cancelledAt = undefined;
+          order.items = order.items.map((item) => {
+            item.fulfillmentStatus = "pending";
+            return item;
+          });
+        }
+        return this.markOrderPaid(order, live.id, String(order.customerId));
+      }
+    }
+    return null;
+  },
+
   async abandonUnpaidCheckouts(userId: string) {
     const pending = await Order.find({
       customerId: userId,
@@ -82,6 +109,9 @@ export const orderService = {
       orderStatus: "pending",
     });
     for (const order of pending) {
+      // Never abandon an order Square already collected payment for.
+      const reconciled = await this.reconcileSquarePayment(order);
+      if (reconciled?.paymentStatus === "paid") continue;
       await this.releaseStock(order);
       order.orderStatus = "cancelled";
       order.cancelledAt = new Date();
@@ -345,6 +375,160 @@ export const orderService = {
     return { order: createdOrder, payment };
   },
 
+  async adminCreate(input: {
+    customerId: string;
+    addressId?: string;
+    shippingAddress?: ShippingAddressSnapshot;
+    items: Array<{ skuId?: string; productId?: string; quantity: number }>;
+    paymentMethod: AdminOrderPaymentMethod;
+    paymentStatus?: "pending" | "paid";
+    deliverySpeed?: "standard" | "superfast";
+    notes?: string;
+    confirmOrder?: boolean;
+  }) {
+    const customer = await User.findOne({ _id: input.customerId, role: "customer" });
+    if (!customer) throw new NotFoundError("Customer not found");
+
+    let shippingAddress: ShippingAddressSnapshot;
+    if (input.addressId) {
+      const address = await Address.findOne({ _id: input.addressId, customerId: input.customerId });
+      if (!address) throw new NotFoundError("Shipping address not found");
+      shippingAddress = {
+        fullName: address.fullName,
+        phone: address.phone,
+        addressLine1: address.addressLine1,
+        addressLine2: address.addressLine2,
+        city: address.city,
+        state: address.state,
+        postalCode: address.postalCode,
+        country: address.country,
+        landmark: address.landmark,
+      };
+    } else if (input.shippingAddress) {
+      shippingAddress = input.shippingAddress;
+    } else {
+      throw new BadRequestError("Provide addressId or shippingAddress");
+    }
+
+    await deliveryLocationService.assertDeliverable({
+      country: shippingAddress.country,
+      state: shippingAddress.state,
+      city: shippingAddress.city,
+      postalCode: shippingAddress.postalCode,
+    });
+
+    const quote = await checkoutPricingService.quoteItems({
+      userId: input.customerId,
+      items: input.items,
+      deliverySpeed: input.deliverySpeed || "standard",
+      shippingDestination: {
+        country: shippingAddress.country,
+        state: shippingAddress.state,
+        postalCode: shippingAddress.postalCode,
+      },
+      includeAdminOffers: true,
+    });
+
+    const orderNumber = await nextOrderNumber();
+    const paymentMethod = input.paymentMethod as OrderPaymentMethod;
+    const wantPaid = input.paymentStatus === "paid" || input.paymentMethod === "manual";
+    const paymentStatus = wantPaid ? "paid" : "pending";
+    const orderStatus: OrderStatus =
+      wantPaid && input.confirmOrder !== false ? "confirmed" : "pending";
+    const paymentReference = `${paymentMethod}_${orderNumber}_${Date.now()}`;
+
+    const items = quote.lines.map((line) => ({
+      skuId: line.skuId || undefined,
+      productId: line.productId,
+      vendorId: line.vendorId,
+      productName: line.productName,
+      variantName: line.variantName,
+      skuCode: line.skuCode,
+      productImage: line.productImage,
+      quantity: line.quantity,
+      mrpCents: line.mrpCents,
+      unitPriceCents: line.unitPriceCents,
+      unitPrice: line.unitPriceCents / 100,
+      discountCents: line.lineProductDiscountCents,
+      finalUnitPriceCents: line.unitPriceCents,
+      totalAmountCents: line.lineTotalCents,
+      totalPrice: line.lineTotalCents / 100,
+      fulfillmentStatus: orderStatus,
+      parentProductId: line.parentProductId || undefined,
+    }));
+
+    const noteParts = [
+      input.notes?.trim(),
+      "Created by admin (phone/manual order).",
+    ].filter(Boolean);
+
+    const created = await Order.create({
+      orderNumber,
+      customerId: input.customerId,
+      currency: CAD_CURRENCY,
+      items,
+      subtotalCents: quote.subtotalCents,
+      productDiscountCents: quote.productDiscountCents,
+      scratchDiscountCents: quote.scratchDiscountCents,
+      couponDiscountCents: quote.couponDiscountCents,
+      deliveryFeeCents: quote.deliveryFeeCents,
+      deliverySpeed: quote.deliverySpeed,
+      platformFeeCents: quote.platformFeeCents,
+      handlingFeeCents: quote.handlingFeeCents,
+      taxCents: quote.taxCents,
+      totalCents: quote.totalCents,
+      subtotal: quote.subtotal,
+      discount: quote.discount,
+      shippingFee: quote.shippingFee,
+      tax: quote.tax,
+      total: quote.total,
+      taxSnapshot: quote.taxSnapshot,
+      shippingAddress,
+      paymentMethod,
+      paymentStatus,
+      paymentReference,
+      transactionId: paymentReference,
+      orderStatus,
+      notes: noteParts.join(" "),
+    });
+
+    for (const line of quote.lines) {
+      if (line.unlimitedQuantity) continue;
+      if (line.skuId) {
+        await inventoryReservationService.reserve({
+          skuId: line.skuId,
+          quantity: line.quantity,
+          orderId: created._id,
+          orderNumber,
+        });
+      } else {
+        const updated = await Product.findOneAndUpdate(
+          { _id: line.productId, stock: { $gte: line.quantity } },
+          { $inc: { stock: -line.quantity } },
+          { new: true },
+        );
+        if (!updated) {
+          throw new BadRequestError(`${line.productName} went out of stock`);
+        }
+      }
+    }
+
+    if (paymentStatus === "paid") {
+      await inventoryReservationService.markSold(String(created._id));
+      queueOrderConfirmationEmail(String(created._id));
+    }
+
+    await notificationService.notify({
+      userId: input.customerId,
+      type: "order_confirmed",
+      title: "Order placed",
+      body: `Order ${created.orderNumber} has been placed for you.`,
+      metadata: { orderId: created.id },
+    });
+
+    return created;
+  },
+
   async confirmOnlinePayment(
     userId: string,
     orderId: string,
@@ -399,7 +583,29 @@ export const orderService = {
       currency: order.currency || CAD_CURRENCY,
     });
     if (!verified.success) {
-      order.paymentStatus = "failed";
+      // Reconcile before poisoning the order — CreatePayment may have succeeded at Square.
+      if (verified.reference) {
+        order.transactionId = verified.reference;
+        await order.save();
+        const recovered = await this.reconcileSquarePayment(order);
+        if (recovered?.paymentStatus === "paid") return recovered;
+      }
+      // Keep pending so webhook / admin sync can still mark paid; only hard-fail clear declines.
+      if (verified.status === "failed" && verified.reference && !verified.reference.startsWith("sq_")) {
+        const live = await new SquareProvider().getPayment(verified.reference);
+        if (live) {
+          const status = String(live.status || "").toUpperCase();
+          if (status === "FAILED" || status === "CANCELED" || status === "CANCELLED") {
+            order.paymentStatus = "failed";
+            await order.save();
+            throw new BadRequestError("Payment verification failed");
+          }
+          if (status === "COMPLETED" || status === "APPROVED") {
+            return this.markOrderPaid(order, live.id, userId);
+          }
+        }
+      }
+      order.paymentStatus = "pending";
       await order.save();
       throw new BadRequestError("Payment verification failed");
     }
@@ -446,7 +652,9 @@ export const orderService = {
       paymentMethod: "square",
       $or: [
         ...(input.paymentId ? [{ transactionId: input.paymentId }, { paymentReference: input.paymentId }] : []),
-        ...(input.referenceId ? [{ paymentReference: input.referenceId }] : []),
+        ...(input.referenceId
+          ? [{ paymentReference: input.referenceId }, { transactionId: input.referenceId }]
+          : []),
       ],
     });
     if (!order) {
@@ -458,7 +666,72 @@ export const orderService = {
     if (!input.paymentId) {
       return null;
     }
+    // Late COMPLETED after checkout abandon: restore fulfillment so admin sees a real paid order.
+    if (order.orderStatus === "cancelled") {
+      order.orderStatus = "pending";
+      order.cancelledAt = undefined;
+      order.items = order.items.map((item) => {
+        item.fulfillmentStatus = "pending";
+        return item;
+      });
+    }
     return this.markOrderPaid(order, input.paymentId);
+  },
+
+  async syncSquarePayment(orderId: string) {
+    const order = await this.getById(orderId);
+    if (order.paymentMethod !== "square") {
+      throw new BadRequestError("This order is not a Square payment");
+    }
+    if (order.paymentStatus === "paid") return order;
+    const reconciled = await this.reconcileSquarePayment(order);
+    if (reconciled?.paymentStatus === "paid") return reconciled;
+    throw new BadRequestError("No completed Square payment found for this order yet");
+  },
+
+  async markPaymentReceived(orderId: string, options?: { confirmOrder?: boolean; adminNote?: string }) {
+    const order = await this.getById(orderId);
+    if (order.paymentStatus === "paid") {
+      return order;
+    }
+    if (order.paymentMethod === "square") {
+      // Prefer live Square reconcile for card orders.
+      const reconciled = await this.reconcileSquarePayment(order);
+      if (reconciled?.paymentStatus === "paid") {
+        if (options?.confirmOrder && reconciled.orderStatus === "pending") {
+          reconciled.orderStatus = "confirmed";
+          reconciled.items = reconciled.items.map((item) => {
+            item.fulfillmentStatus = "confirmed";
+            return item;
+          });
+          await reconciled.save();
+        }
+        return reconciled;
+      }
+      throw new BadRequestError("Use Sync Square payment for card orders, or wait for the webhook");
+    }
+    order.paymentStatus = "paid";
+    if (options?.adminNote?.trim()) {
+      order.notes = [order.notes, `Payment note: ${options.adminNote.trim()}`].filter(Boolean).join("\n");
+    }
+    if (options?.confirmOrder !== false && (order.orderStatus === "pending" || !order.orderStatus)) {
+      order.orderStatus = "confirmed";
+      order.items = order.items.map((item) => {
+        item.fulfillmentStatus = "confirmed";
+        return item;
+      });
+    }
+    await order.save();
+    await inventoryReservationService.markSold(String(order._id));
+    queueOrderConfirmationEmail(String(order._id));
+    await notificationService.notify({
+      userId: String(order.customerId),
+      type: "order_confirmed",
+      title: "Payment confirmed",
+      body: `Payment for order ${order.orderNumber} has been confirmed.`,
+      metadata: { orderId: order.id },
+    });
+    return order;
   },
 
   async listForCustomer(userId: string, query: { page?: number; limit?: number }) {
@@ -558,6 +831,13 @@ export const orderService = {
     }
     if (order.refundRequestStatus === "requested") {
       throw new BadRequestError("A refund request is already pending for this order");
+    }
+    // Checkout abandon must not cancel after Square already collected funds.
+    if (order.paymentMethod === "square" && order.paymentStatus !== "paid") {
+      const reconciled = await this.reconcileSquarePayment(order);
+      if (reconciled?.paymentStatus === "paid") {
+        throw new BadRequestError("Payment succeeded — this order can no longer be cancelled as unpaid");
+      }
     }
     const wasUnpaid = order.paymentStatus !== "paid";
     const refundSucceeded = await this.attemptProviderRefund(order);
@@ -745,9 +1025,21 @@ export const orderService = {
       item.fulfillmentStatus = status;
       return item;
     });
-    if (status === "delivered" && order.paymentMethod === "cod") {
+    if (
+      order.paymentStatus !== "paid" &&
+      (order.paymentMethod === "cod" || order.paymentMethod === "interac" || order.paymentMethod === "manual") &&
+      (status === "confirmed" ||
+        status === "processing" ||
+        status === "packed" ||
+        status === "shipped" ||
+        status === "out_for_delivery" ||
+        status === "delivered")
+    ) {
       order.paymentStatus = "paid";
       await inventoryReservationService.markSold(String(order._id));
+      if (status === "confirmed" || previousStatus === "pending") {
+        queueOrderConfirmationEmail(String(order._id));
+      }
     }
     await order.save();
     const statusChanged = previousStatus !== status;

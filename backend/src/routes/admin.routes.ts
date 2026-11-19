@@ -41,7 +41,12 @@ import { validate } from "../middleware/validation.middleware";
 import { categorySchema, categoryUpdateSchema } from "../schemas/categories/category.schema";
 import { vendorStatusSchema, vendorListQuerySchema, adminVendorCreateSchema, vendorUpdateSchema } from "../schemas/vendors/vendor.schema";
 import { createProductSchema, productStatusSchema, updateProductSchema } from "../schemas/products/product.schema";
-import { adminRefundDecisionSchema, orderStatusSchema } from "../schemas/orders/order.schema";
+import {
+  adminCreateOrderSchema,
+  adminRefundDecisionSchema,
+  markPaymentReceivedSchema,
+  orderStatusSchema,
+} from "../schemas/orders/order.schema";
 import { couponSchema, couponUpdateSchema } from "../schemas/coupons/coupon.schema";
 import { reviewModerationSchema } from "../schemas/reviews/review.schema";
 import { uploadCsv, uploadImage } from "../middleware/upload.middleware";
@@ -117,6 +122,7 @@ router.post("/scratch-campaigns", adminFmcgController.createScratchCampaign);
 
 router.get("/orders/export", adminOrderController.exportDaily);
 router.get("/orders", adminOrderController.list);
+router.post("/orders", validate(adminCreateOrderSchema), adminOrderController.create);
 router.get("/orders/:id", adminOrderController.get);
 router.patch("/orders/:id/status", validate(orderStatusSchema), adminOrderController.updateStatus);
 router.post(
@@ -128,6 +134,12 @@ router.post(
   "/orders/:id/refund-request/reject",
   validate(adminRefundDecisionSchema),
   adminOrderController.rejectRefund,
+);
+router.post("/orders/:id/sync-square-payment", adminOrderController.syncSquarePayment);
+router.post(
+  "/orders/:id/mark-payment-received",
+  validate(markPaymentReceivedSchema),
+  adminOrderController.markPaymentReceived,
 );
 
 router.get("/coupons", adminCouponController.list);

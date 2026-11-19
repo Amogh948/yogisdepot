@@ -121,6 +121,80 @@ function computeScratchDiscountCents(
   return clampNonNegativeCents(Math.min(amount, subtotalAfterProductDiscount));
 }
 
+async function buildCheckoutLines(
+  items: Array<{ skuId?: string; productId?: string; quantity: number; parentProductId?: string }>,
+  options?: { includeAdmin?: boolean },
+): Promise<CheckoutLine[]> {
+  const lines: CheckoutLine[] = [];
+  for (const item of items) {
+    let skuId = item.skuId ? String(item.skuId) : "";
+    if (!skuId && item.productId) {
+      const resolved = await skuOfferService.resolveSkuForProductId(String(item.productId));
+      if (resolved) skuId = String(resolved._id);
+    }
+
+    if (skuId) {
+      const offer = await skuOfferService.getOfferBySkuId(skuId, {
+        includeAdmin: options?.includeAdmin,
+      });
+      const unlimited = offer.unlimitedQuantity !== false;
+      if (!offer.available || (!unlimited && offer.availableQuantity < item.quantity)) {
+        throw new BadRequestError(`${offer.name} does not have enough stock`);
+      }
+      const lineProductDiscountCents = offer.discountCents * item.quantity;
+      const lineTotalCents = offer.sellingPriceCents * item.quantity;
+      lines.push({
+        skuId: offer.skuId,
+        productId: offer.productId,
+        vendorId: offer.vendorId,
+        productName: offer.name,
+        variantName: offer.variant,
+        skuCode: offer.sku,
+        productImage: offer.images[0],
+        quantity: item.quantity,
+        mrpCents: offer.mrpCents,
+        unitPriceCents: offer.sellingPriceCents,
+        lineProductDiscountCents,
+        lineTotalCents,
+        taxCategoryId: offer.taxCategoryId,
+        unlimitedQuantity: unlimited,
+        parentProductId: item.parentProductId ? String(item.parentProductId) : undefined,
+      });
+    } else if (item.productId) {
+      const product = await Product.findById(item.productId);
+      if (!product || product.isActive === false) {
+        throw new BadRequestError("One or more products are no longer available");
+      }
+      const unlimited = product.unlimitedQuantity !== false;
+      if (!unlimited && (product.stock ?? 0) < item.quantity) {
+        throw new BadRequestError(`${product.name} does not have enough stock`);
+      }
+      const unitPriceCents = dollarsToCents(product.price ?? 0);
+      const mrpCents = dollarsToCents(product.compareAtPrice ?? product.price ?? 0);
+      lines.push({
+        skuId: "",
+        productId: String(product._id),
+        vendorId: String(product.vendorId),
+        productName: product.name,
+        skuCode: product.sku || "",
+        productImage:
+          product.thumbnail ||
+          (typeof product.images?.[0] === "string" ? (product.images[0] as unknown as string) : undefined),
+        quantity: item.quantity,
+        mrpCents,
+        unitPriceCents,
+        lineProductDiscountCents: Math.max(0, mrpCents - unitPriceCents) * item.quantity,
+        lineTotalCents: unitPriceCents * item.quantity,
+        unlimitedQuantity: unlimited,
+        parentProductId: item.parentProductId ? String(item.parentProductId) : undefined,
+      });
+    } else {
+      throw new BadRequestError("Item is missing skuId or productId");
+    }
+  }
+  return lines;
+}
+
 export const checkoutPricingService = {
   /**
    * Quote checkout. Does NOT reserve or deduct inventory permanently.
@@ -140,72 +214,39 @@ export const checkoutPricingService = {
     if (!cart || cart.items.length === 0) {
       throw new BadRequestError("Your cart is empty");
     }
-    const settings = await getPlatformSettings();
-    const lines: CheckoutLine[] = [];
+    return this.quoteItems({
+      userId: input.userId,
+      items: cart.items.map((item) => ({
+        skuId: item.skuId ? String(item.skuId) : undefined,
+        productId: item.productId ? String(item.productId) : undefined,
+        quantity: item.quantity,
+        parentProductId: item.parentProductId ? String(item.parentProductId) : undefined,
+      })),
+      couponCode: input.couponCode,
+      softCouponFailure: input.softCouponFailure,
+      scratchRewardId: input.scratchRewardId,
+      shippingDestination: input.shippingDestination,
+      deliverySpeed: input.deliverySpeed,
+      transactionDate: input.transactionDate,
+    });
+  },
 
-    for (const item of cart.items) {
-      let skuId = item.skuId ? String(item.skuId) : "";
-      if (!skuId && item.productId) {
-        const resolved = await skuOfferService.resolveSkuForProductId(String(item.productId));
-        if (resolved) skuId = String(resolved._id);
-      }
-
-      if (skuId) {
-        const offer = await skuOfferService.getOfferBySkuId(skuId);
-        const unlimited = offer.unlimitedQuantity !== false;
-        if (!offer.available || (!unlimited && offer.availableQuantity < item.quantity)) {
-          throw new BadRequestError(`${offer.name} does not have enough stock`);
-        }
-        const lineProductDiscountCents = offer.discountCents * item.quantity;
-        const lineTotalCents = offer.sellingPriceCents * item.quantity;
-        lines.push({
-          skuId: offer.skuId,
-          productId: offer.productId,
-          vendorId: offer.vendorId,
-          productName: offer.name,
-          variantName: offer.variant,
-          skuCode: offer.sku,
-          productImage: offer.images[0],
-          quantity: item.quantity,
-          mrpCents: offer.mrpCents,
-          unitPriceCents: offer.sellingPriceCents,
-          lineProductDiscountCents,
-          lineTotalCents,
-          taxCategoryId: offer.taxCategoryId,
-          unlimitedQuantity: unlimited,
-          parentProductId: item.parentProductId ? String(item.parentProductId) : undefined,
-        });
-      } else if (item.productId) {
-        // Legacy product path
-        const product = await Product.findById(item.productId);
-        if (!product || product.isActive === false) {
-          throw new BadRequestError("One or more products are no longer available");
-        }
-        const unlimited = product.unlimitedQuantity !== false;
-        if (!unlimited && (product.stock ?? 0) < item.quantity) {
-          throw new BadRequestError(`${product.name} does not have enough stock`);
-        }
-        const unitPriceCents = dollarsToCents(product.price ?? 0);
-        const mrpCents = dollarsToCents(product.compareAtPrice ?? product.price ?? 0);
-        lines.push({
-          skuId: "",
-          productId: String(product._id),
-          vendorId: String(product.vendorId),
-          productName: product.name,
-          skuCode: product.sku || "",
-          productImage: product.thumbnail || (typeof product.images?.[0] === "string" ? (product.images[0] as unknown as string) : undefined),
-          quantity: item.quantity,
-          mrpCents,
-          unitPriceCents,
-          lineProductDiscountCents: Math.max(0, mrpCents - unitPriceCents) * item.quantity,
-          lineTotalCents: unitPriceCents * item.quantity,
-          unlimitedQuantity: unlimited,
-          parentProductId: item.parentProductId ? String(item.parentProductId) : undefined,
-        });
-      } else {
-        throw new BadRequestError("Cart item is missing skuId");
-      }
+  async quoteItems(input: {
+    userId: string;
+    items: Array<{ skuId?: string; productId?: string; quantity: number; parentProductId?: string }>;
+    couponCode?: string;
+    softCouponFailure?: boolean;
+    scratchRewardId?: string;
+    shippingDestination?: TaxDestination;
+    deliverySpeed?: DeliverySpeed;
+    transactionDate?: Date;
+    includeAdminOffers?: boolean;
+  }): Promise<CheckoutBreakdown> {
+    if (!input.items.length) {
+      throw new BadRequestError("Add at least one item");
     }
+    const settings = await getPlatformSettings();
+    const lines = await buildCheckoutLines(input.items, { includeAdmin: input.includeAdminOffers });
 
     // Kit pricing: when a parent opts out of adding child prices, zero the child charges
     // if the parent itself has a selling price. Children remain on the invoice for display.

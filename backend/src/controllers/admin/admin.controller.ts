@@ -180,6 +180,10 @@ export const settingsUpdateSchema = z.object({
   sameDayPostalPrefixes: z.array(z.string().trim().min(1).max(12)).max(50).optional(),
   supportEmail: z.string().email().optional(),
   orderNotifyEmails: z.array(z.string().email()).max(20).optional(),
+  interacEnabled: z.coerce.boolean().optional(),
+  interacEmail: z.union([z.string().email(), z.literal("")]).optional(),
+  interacPhone: z.string().trim().max(40).optional(),
+  interacInstructions: z.string().trim().max(1000).optional(),
 });
 
 export const adminSettingsController = {

@@ -224,6 +224,7 @@ export const adminApi = {
     return response.data as Blob;
   },
   order: (id: string) => unwrap<Order>(api.get(`/admin/orders/${id}`)),
+  createOrder: (payload: Record<string, unknown>) => unwrap<Order>(api.post("/admin/orders", payload)),
   orderStatus: (
     id: string,
     statusOrPayload: string | { status: string; trackingNumber?: string; trackingUrl?: string },
@@ -231,6 +232,9 @@ export const adminApi = {
     const payload = typeof statusOrPayload === "string" ? { status: statusOrPayload } : statusOrPayload;
     return unwrap<Order>(api.patch(`/admin/orders/${id}/status`, payload));
   },
+  syncSquarePayment: (id: string) => unwrap<Order>(api.post(`/admin/orders/${id}/sync-square-payment`)),
+  markPaymentReceived: (id: string, payload?: { adminNote?: string; confirmOrder?: boolean }) =>
+    unwrap<Order>(api.post(`/admin/orders/${id}/mark-payment-received`, payload || {})),
   approveRefundRequest: (id: string, payload?: { adminNote?: string }) =>
     unwrap<Order>(api.post(`/admin/orders/${id}/refund-request/approve`, payload || {})),
   rejectRefundRequest: (id: string, payload?: { adminNote?: string }) =>

@@ -1,6 +1,7 @@
 import { PaymentMethod } from "../../config/constants";
 import { env } from "../../config/env";
 import { BadRequestError } from "../../errors/AppError";
+import { getPlatformSettings } from "../../models/PlatformSettings";
 import { SquareProvider } from "./square.provider";
 import {
   PaymentIntent,
@@ -47,23 +48,74 @@ class MockOnlineProvider implements PaymentProvider {
   }
 }
 
+class InteracProvider implements PaymentProvider {
+  async createPayment(input: PaymentIntentInput): Promise<PaymentIntent> {
+    const settings = await getPlatformSettings();
+    if (!settings.interacEnabled) {
+      throw new BadRequestError("Interac e-Transfer is not enabled");
+    }
+    const email = (settings.interacEmail || "").trim();
+    const phone = (settings.interacPhone || "").trim();
+    if (!email && !phone) {
+      throw new BadRequestError("Interac payment details are not configured");
+    }
+    const reference = `interac_${input.orderNumber}_${Date.now()}`;
+    return {
+      provider: "interac",
+      status: "pending",
+      reference,
+      clientPayload: {
+        interacEmail: email,
+        interacPhone: phone,
+        interacInstructions:
+          settings.interacInstructions ||
+          "Send an Interac e-Transfer for the order total. Your order will be processed after we manually verify the payment.",
+        amountCents: input.amountCents ?? Math.round(input.amount * 100),
+        orderNumber: input.orderNumber,
+        reference,
+      },
+    };
+  }
+
+  async verifyPayment(reference: string): Promise<PaymentResult> {
+    // Manual admin verification only — never auto-mark paid.
+    return { success: true, reference, status: "pending" };
+  }
+
+  async refundPayment(reference: string): Promise<RefundResult> {
+    return { success: true, reference };
+  }
+}
+
 function providers(): Record<PaymentMethod, PaymentProvider> {
   return {
     mock_online: new MockOnlineProvider(),
     square: new SquareProvider(),
+    interac: new InteracProvider(),
   };
 }
 
 export const PaymentService = {
-  publicConfig() {
+  async publicConfig() {
     const squareEnabled = Boolean(
       env.SQUARE_APPLICATION_ID && env.SQUARE_ACCESS_TOKEN && env.SQUARE_LOCATION_ID,
     );
+    const settings = await getPlatformSettings();
+    const interacEmail = (settings.interacEmail || "").trim();
+    const interacPhone = (settings.interacPhone || "").trim();
+    const interacEnabled = Boolean(settings.interacEnabled && (interacEmail || interacPhone));
     return {
       squareApplicationId: env.SQUARE_APPLICATION_ID,
       squareLocationId: env.SQUARE_LOCATION_ID,
       squareEnvironment: env.SQUARE_ENVIRONMENT,
       squareEnabled,
+      interacEnabled,
+      interacEmail: interacEnabled ? interacEmail : "",
+      interacPhone: interacEnabled ? interacPhone : "",
+      interacInstructions: interacEnabled
+        ? settings.interacInstructions ||
+          "Send an Interac e-Transfer for the order total. Your order will be processed after we manually verify the payment."
+        : "",
     };
   },
 

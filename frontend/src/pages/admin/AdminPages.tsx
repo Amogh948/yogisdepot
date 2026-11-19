@@ -1864,7 +1864,13 @@ export function AdminOrdersPage() {
       <PageHeader
         title="Orders"
         action={
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2">
+            <Link
+              to="/admin/orders/new"
+              className="inline-flex h-10 items-center rounded-xl bg-yd-forest px-4 text-sm font-semibold text-white"
+            >
+              Create order
+            </Link>
             <label className="block text-xs font-medium text-yd-muted">
               Report date
               <input
@@ -2158,6 +2164,7 @@ function AdminRefundRequestPanel({
 export function AdminOrderDetailPage() {
   const { id = "" } = useParams();
   const queryClient = useQueryClient();
+  const toast = useToastStore((s) => s.push);
   const query = useQuery({ queryKey: ["admin-order", id], queryFn: () => adminApi.order(id), enabled: Boolean(id) });
   const order = query.data?.data;
   if (query.isLoading) return <Skeleton className="h-40" />;
@@ -2184,13 +2191,60 @@ export function AdminOrderDetailPage() {
           <p className="font-display text-xl">{formatCad(order.total)}</p>
         </div>
         <p className="mt-2 text-sm text-yd-muted">
-          Payment {order.paymentMethod} · {order.paymentStatus}
+          Payment{" "}
+          {order.paymentMethod === "interac"
+            ? "Interac e-Transfer"
+            : order.paymentMethod === "manual"
+              ? "Manual / phone"
+              : order.paymentMethod === "cod"
+                ? "Cash on delivery"
+                : order.paymentMethod === "square"
+                  ? "Card (Square)"
+                  : order.paymentMethod}{" "}
+          · {order.paymentStatus}
         </p>
         {order.createdAt ? <p className="text-sm text-yd-muted">{new Date(order.createdAt).toLocaleString("en-CA")}</p> : null}
         {order.orderStatus === "cancelled" && order.cancelledAt ? (
           <p className="mt-1 text-sm text-yd-muted">
             Cancelled {new Date(order.cancelledAt).toLocaleString("en-CA")}
           </p>
+        ) : null}
+        {order.paymentStatus !== "paid" && order.paymentStatus !== "refunded" ? (
+          <div className="mt-3 flex flex-wrap gap-2">
+            {order.paymentMethod === "square" ? (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={async () => {
+                  try {
+                    await adminApi.syncSquarePayment(entityId(order));
+                    toast("Square payment synced");
+                    await refreshOrder();
+                  } catch (error) {
+                    toast(error instanceof ApiError ? error.message : "Could not sync Square payment", "error");
+                  }
+                }}
+              >
+                Sync Square payment
+              </Button>
+            ) : null}
+            {order.paymentMethod === "interac" || order.paymentMethod === "manual" || order.paymentMethod === "cod" ? (
+              <Button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await adminApi.markPaymentReceived(entityId(order), { confirmOrder: true });
+                    toast("Payment marked as received");
+                    await refreshOrder();
+                  } catch (error) {
+                    toast(error instanceof ApiError ? error.message : "Could not mark payment received", "error");
+                  }
+                }}
+              >
+                Mark payment received
+              </Button>
+            ) : null}
+          </div>
         ) : null}
       </div>
       <AdminRefundRequestPanel
@@ -2964,6 +3018,10 @@ export function AdminSettingsPage() {
           inStockDisplayThreshold: Number(form.get("inStockDisplayThreshold")),
           supportEmail: String(form.get("supportEmail")),
           orderNotifyEmails,
+          interacEnabled: form.get("interacEnabled") === "on",
+          interacEmail: String(form.get("interacEmail") || "").trim(),
+          interacPhone: String(form.get("interacPhone") || "").trim(),
+          interacInstructions: String(form.get("interacInstructions") || "").trim(),
         });
         toast("Settings saved");
         await query.refetch();
@@ -3003,6 +3061,33 @@ export function AdminSettingsPage() {
       <Input label="Small cart fee (cents)" name="smallCartFeeCents" type="number" defaultValue={String(settings.smallCartFeeCents ?? 199)} />
       <Input label="Small cart threshold (cents)" name="smallCartThresholdCents" type="number" defaultValue={String(settings.smallCartThresholdCents ?? 2500)} />
       <Input label="Support email" name="supportEmail" defaultValue={String(settings.supportEmail || "")} />
+
+      <div className="space-y-3 rounded-2xl border border-yd-border bg-white p-4 shadow-soft">
+        <h2 className="font-display text-lg text-yd-forest">Interac e-Transfer</h2>
+        <p className="text-xs text-yd-muted">
+          Customers can choose Interac at checkout. Orders stay pending until you mark payment received in the order
+          detail page.
+        </p>
+        <label className="flex items-center gap-2 text-sm text-yd-ink">
+          <input
+            type="checkbox"
+            name="interacEnabled"
+            defaultChecked={Boolean(settings.interacEnabled)}
+            className="accent-yd-green"
+          />
+          Enable Interac e-Transfer at checkout
+        </label>
+        <Input label="Interac email" name="interacEmail" defaultValue={String(settings.interacEmail || "")} />
+        <Input label="Interac phone (optional)" name="interacPhone" defaultValue={String(settings.interacPhone || "")} />
+        <Input
+          label="Customer instructions"
+          name="interacInstructions"
+          defaultValue={String(
+            settings.interacInstructions ||
+              "Send an Interac e-Transfer for the order total. Include your order number in the message. Your order will not be processed until we manually verify the payment.",
+          )}
+        />
+      </div>
 
       <div className="space-y-3 rounded-2xl border border-yd-border bg-white p-4 shadow-soft">
         <h2 className="font-display text-lg text-yd-forest">Order notifications</h2>

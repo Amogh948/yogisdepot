@@ -45,12 +45,15 @@ export type OrderStatus = (typeof ORDER_STATUSES)[number];
 export const PAYMENT_STATUSES = ["pending", "paid", "failed", "refunded"] as const;
 export type PaymentStatus = (typeof PAYMENT_STATUSES)[number];
 
-/** Methods accepted for new checkouts (card-only; COD removed from storefront). */
-export const PAYMENT_METHODS = ["square", "mock_online"] as const;
+/** Methods accepted for customer checkouts. */
+export const PAYMENT_METHODS = ["square", "mock_online", "interac"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
-/** Includes legacy values stored on older orders (COD kept for history). */
-export const ORDER_PAYMENT_METHODS = ["cod", "square", "mock_online", "razorpay"] as const;
+/** Includes legacy + admin-only values stored on orders. */
+export const ORDER_PAYMENT_METHODS = ["cod", "square", "mock_online", "razorpay", "interac", "manual"] as const;
 export type OrderPaymentMethod = (typeof ORDER_PAYMENT_METHODS)[number];
+/** Admin phone/manual order payment choices. */
+export const ADMIN_ORDER_PAYMENT_METHODS = ["manual", "interac", "cod"] as const;
+export type AdminOrderPaymentMethod = (typeof ADMIN_ORDER_PAYMENT_METHODS)[number];
 
 export const DISCOUNT_TYPES = ["percentage", "fixed"] as const;
 export type DiscountType = (typeof DISCOUNT_TYPES)[number];

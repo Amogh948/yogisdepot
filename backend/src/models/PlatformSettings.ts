@@ -49,6 +49,11 @@ export interface PlatformSettingsDocument extends Document {
   supportEmail: string;
   /** People to notify when a paid order is placed (comma-separated emails in admin UI). */
   orderNotifyEmails: string[];
+  /** Interac e-Transfer (manual verification). */
+  interacEnabled: boolean;
+  interacEmail: string;
+  interacPhone: string;
+  interacInstructions: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -99,6 +104,15 @@ const platformSettingsSchema = new Schema<PlatformSettingsDocument>(
     freeShippingThreshold: { type: Number, min: 0 },
     supportEmail: { type: String, default: "support@yogisdepot.com" },
     orderNotifyEmails: { type: [String], default: [] },
+    interacEnabled: { type: Boolean, default: false },
+    interacEmail: { type: String, default: "", trim: true },
+    interacPhone: { type: String, default: "", trim: true },
+    interacInstructions: {
+      type: String,
+      default:
+        "Send an Interac e-Transfer for the order total. Include your order number in the message. Your order will not be processed until we manually verify the payment.",
+      maxlength: 1000,
+    },
   },
   { timestamps: true },
 );

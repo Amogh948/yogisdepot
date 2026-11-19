@@ -47,3 +47,57 @@ export const refundRequestSchema = z.object({
 export const adminRefundDecisionSchema = z.object({
   adminNote: z.string().trim().max(500).optional(),
 });
+
+export const markPaymentReceivedSchema = z.object({
+  adminNote: z.string().trim().max(500).optional(),
+  confirmOrder: z.boolean().optional().default(true),
+});
+
+export const adminCreateOrderSchema = z.object({
+  customerId: z.string().min(1),
+  addressId: z.string().min(1).optional(),
+  shippingAddress: z
+    .object({
+      fullName: z.string().min(2),
+      phone: z.string().min(8),
+      addressLine1: z.string().min(3),
+      addressLine2: z.string().optional(),
+      city: z.string().min(2),
+      state: z.string().min(2),
+      postalCode: z.string().min(3),
+      country: z.string().min(2).default("Canada"),
+      landmark: z.string().optional(),
+    })
+    .optional(),
+  items: z
+    .array(
+      z.object({
+        skuId: z.string().min(1).optional(),
+        productId: z.string().min(1).optional(),
+        quantity: z.coerce.number().int().min(1).max(999),
+      }),
+    )
+    .min(1),
+  paymentMethod: z.enum(["manual", "interac", "cod"]),
+  paymentStatus: z.enum(["pending", "paid"]).optional().default("pending"),
+  deliverySpeed: z.enum(DELIVERY_SPEEDS).optional().default("standard"),
+  notes: z.string().max(500).optional(),
+  confirmOrder: z.boolean().optional().default(false),
+}).superRefine((value, ctx) => {
+  if (!value.addressId && !value.shippingAddress) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["addressId"],
+      message: "Provide addressId or shippingAddress",
+    });
+  }
+  for (const [index, item] of value.items.entries()) {
+    if (!item.skuId && !item.productId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["items", index],
+        message: "Each item needs skuId or productId",
+      });
+    }
+  }
+});

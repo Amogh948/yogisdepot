@@ -7,5 +7,9 @@ export const paymentsApi = {
       squareLocationId: string;
       squareEnvironment: "sandbox" | "production";
       squareEnabled: boolean;
+      interacEnabled: boolean;
+      interacEmail: string;
+      interacPhone: string;
+      interacInstructions: string;
     }>(api.get("/payments/config")),
 };

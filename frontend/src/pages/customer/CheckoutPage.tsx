@@ -108,7 +108,7 @@ export function CheckoutPage() {
     if (step === 1) return;
     scrollToTop();
   }, [step]);
-  const paymentMethod = "square" as const;
+  const [paymentMethod, setPaymentMethod] = useState<"square" | "interac">("square");
   const [couponCode, setCouponCode] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState("");
   const [paying, setPaying] = useState(false);
@@ -128,6 +128,17 @@ export function CheckoutPage() {
   const addresses = useQuery({ queryKey: ["addresses"], queryFn: () => addressApi.list() });
   const paymentConfig = useQuery({ queryKey: ["payments-config"], queryFn: () => paymentsApi.config() });
   const squareEnabled = paymentConfig.data?.data.squareEnabled === true;
+  const interacEnabled = paymentConfig.data?.data.interacEnabled === true;
+  const interacDetails = paymentConfig.data?.data;
+
+  useEffect(() => {
+    if (!paymentConfig.isSuccess) return;
+    if (squareEnabled) {
+      setPaymentMethod((current) => (current === "interac" && !interacEnabled ? "square" : current));
+      return;
+    }
+    if (interacEnabled) setPaymentMethod("interac");
+  }, [paymentConfig.isSuccess, squareEnabled, interacEnabled]);
 
   // Barrier: wait for in-flight qty sync only. Do not re-GET /cart or invalidate
   // quote/eligible here — Cart → Checkout already refreshed, and payment must not
@@ -400,6 +411,14 @@ export function CheckoutPage() {
     },
     onSuccess: async (result) => {
       const orderId = entityId(result.data.order);
+      if (paymentMethod === "interac") {
+        await finish(
+          orderId,
+          "Order placed — complete your Interac e-Transfer to confirm",
+          { celebrate: false },
+        );
+        return;
+      }
       const payload = result.data.payment.clientPayload;
       const applicationId = String(payload?.applicationId || "");
       const locationId = String(payload?.locationId || "");
@@ -529,6 +548,7 @@ export function CheckoutPage() {
       return;
     }
     if (
+      paymentMethod !== "square" ||
       !squareEnabled ||
       undeliverable ||
       !selected ||
@@ -544,6 +564,7 @@ export function CheckoutPage() {
     placeOrder.mutate();
   }, [
     step,
+    paymentMethod,
     squareEnabled,
     undeliverable,
     selected,
@@ -558,6 +579,7 @@ export function CheckoutPage() {
   // Payment options (order create + Square attach) — delay loader to avoid a flash on fast responses.
   const paymentOptionsPending =
     step === 3 &&
+    paymentMethod === "square" &&
     squareEnabled &&
     !undeliverable &&
     (placeOrder.isPending || (Boolean(squareSession) && !cardReady));
@@ -1020,6 +1042,7 @@ export function CheckoutPage() {
                   setStep(3);
                   // Start the Square session immediately — don't wait for the step-3 effect.
                   if (
+                    paymentMethod === "square" &&
                     squareEnabled &&
                     !squareSession &&
                     !placeOrder.isPending &&
@@ -1051,20 +1074,98 @@ export function CheckoutPage() {
                 {undeliverableMessage}
               </p>
             ) : null}
-            {!squareEnabled && paymentConfig.isSuccess ? (
+            {!squareEnabled && !interacEnabled && paymentConfig.isSuccess ? (
               <p className="rounded-[12px] border border-yd-error/30 bg-yd-error/10 px-4 py-3 text-sm font-medium text-yd-error">
-                Card payments are not available right now. Please try again later.
+                Payments are not available right now. Please try again later.
               </p>
             ) : null}
-            <div className="rounded-[12px] border border-yd-green bg-yd-green/5 p-4">
-              <div className="flex items-start gap-3">
-                <input type="radio" className="mt-1 accent-yd-green" checked readOnly aria-label="Pay securely" />
-                <span>
-                  <p className="font-semibold">Pay securely</p>
-                  <p className="text-xs text-yd-muted">Apple Pay, Google Pay, or card via Square</p>
-                </span>
+            <div className="space-y-3">
+              {squareEnabled ? (
+                <label
+                  className={`flex cursor-pointer items-start gap-3 rounded-[12px] border p-4 ${
+                    paymentMethod === "square" ? "border-yd-green bg-yd-green/5" : "border-yd-border bg-white"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    className="mt-1 accent-yd-green"
+                    name="checkout-payment-method"
+                    checked={paymentMethod === "square"}
+                    onChange={() => {
+                      setPaymentMethod("square");
+                      autoStartedCardCheckout.current = false;
+                    }}
+                  />
+                  <span>
+                    <p className="font-semibold">Pay securely</p>
+                    <p className="text-xs text-yd-muted">Apple Pay, Google Pay, or card via Square</p>
+                  </span>
+                </label>
+              ) : null}
+              {interacEnabled ? (
+                <label
+                  className={`flex cursor-pointer items-start gap-3 rounded-[12px] border p-4 ${
+                    paymentMethod === "interac" ? "border-yd-green bg-yd-green/5" : "border-yd-border bg-white"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    className="mt-1 accent-yd-green"
+                    name="checkout-payment-method"
+                    checked={paymentMethod === "interac"}
+                    onChange={() => {
+                      if (squareSession) void abandonPayment(squareSession.orderId);
+                      setSquareSession(null);
+                      setPaymentMethod("interac");
+                      autoStartedCardCheckout.current = false;
+                    }}
+                  />
+                  <span>
+                    <p className="font-semibold">Interac e-Transfer</p>
+                    <p className="text-xs text-yd-muted">
+                      Manual verification — order ships after we confirm your transfer
+                    </p>
+                  </span>
+                </label>
+              ) : null}
+            </div>
+            {paymentMethod === "interac" && interacEnabled && !undeliverable ? (
+              <div className="space-y-3 rounded-[12px] border border-yd-border bg-white p-4">
+                <p className="text-sm text-yd-ink">
+                  Your order will not be processed until we manually verify your Interac e-Transfer.
+                </p>
+                {interacDetails?.interacInstructions ? (
+                  <p className="text-sm text-yd-muted">{interacDetails.interacInstructions}</p>
+                ) : null}
+                <div className="rounded-[12px] bg-yd-cream/50 p-3 text-sm text-yd-ink">
+                  {interacDetails?.interacEmail ? (
+                    <p>
+                      Send to email: <span className="font-semibold">{interacDetails.interacEmail}</span>
+                    </p>
+                  ) : null}
+                  {interacDetails?.interacPhone ? (
+                    <p className="mt-1">
+                      Or phone: <span className="font-semibold">{interacDetails.interacPhone}</span>
+                    </p>
+                  ) : null}
+                  <p className="mt-2 text-xs text-yd-muted">
+                    Include your name and order number in the transfer message once the order is created.
+                  </p>
+                </div>
+                <Button
+                  className="w-full"
+                  size="lg"
+                  loading={placeOrder.isPending}
+                  disabled={undeliverable || !cartReady || quote.isFetching}
+                  onClick={() => placeOrder.mutate()}
+                >
+                  Place order &amp; get transfer details →
+                </Button>
               </div>
-              {squareEnabled && !undeliverable ? (
+            ) : null}
+            {paymentMethod === "square" && squareEnabled ? (
+            <div className="rounded-[12px] border border-yd-green bg-yd-green/5 p-4">
+              {!undeliverable ? (
                 <div className="relative mt-4 space-y-3 border-t border-yd-green/20 pt-4">
                   {/* Mount nodes stay laid out under the overlay so Square can attach. */}
                   <div
@@ -1188,6 +1289,7 @@ export function CheckoutPage() {
                 </div>
               ) : null}
             </div>
+            ) : null}
           </div>
         ) : null}
       </div>

@@ -11,9 +11,14 @@ import {
   PaymentVerifyExtra,
   RefundResult,
 } from "./payment.types";
-import { isUncertainSquareFailure, toPaymentResult } from "./square.payment";
+import {
+  isSquarePaymentId,
+  isUncertainSquareFailure,
+  parseSquareMoneyAmount,
+  toPaymentResult,
+} from "./square.payment";
 
-type SquareMoney = { amount?: bigint | number; currency?: string };
+type SquareMoney = { amount?: bigint | number | string | null; currency?: string };
 
 type PaymentsApi = {
   create: (body: Record<string, unknown>) => Promise<{
@@ -71,8 +76,34 @@ function dollarsToCents(amount: number): number {
 }
 
 function moneyToCents(money?: SquareMoney): number {
-  if (money?.amount == null) return 0;
-  return Number(money.amount);
+  return parseSquareMoneyAmount(money?.amount) ?? 0;
+}
+
+function unwrapPaymentResponse(response: unknown): {
+  id?: string;
+  status?: string;
+  amountMoney?: SquareMoney;
+  currency?: string;
+  referenceId?: string;
+} | undefined {
+  if (!response || typeof response !== "object") return undefined;
+  const root = response as Record<string, unknown>;
+  const payment =
+    (root.payment as Record<string, unknown> | undefined) ||
+    ((root.data as Record<string, unknown> | undefined)?.payment as Record<string, unknown> | undefined) ||
+    ((root.result as Record<string, unknown> | undefined)?.payment as Record<string, unknown> | undefined);
+  if (!payment || typeof payment !== "object") return undefined;
+  return {
+    id: typeof payment.id === "string" ? payment.id : undefined,
+    status: typeof payment.status === "string" ? payment.status : undefined,
+    amountMoney: payment.amountMoney as SquareMoney | undefined,
+    referenceId:
+      typeof payment.referenceId === "string"
+        ? payment.referenceId
+        : typeof payment.reference_id === "string"
+          ? payment.reference_id
+          : undefined,
+  };
 }
 
 function squareErrorMessage(error: unknown): string {
@@ -141,19 +172,36 @@ export class SquareProvider implements PaymentProvider {
         },
       });
 
+      const payment = unwrapPaymentResponse(response);
       return toPaymentResult({
-        paymentId: response.payment?.id,
-        status: response.payment?.status,
+        paymentId: payment?.id || response.payment?.id,
+        status: payment?.status || response.payment?.status,
         expectedCents,
         expectedCurrency: currency,
-        chargedAmount: response.payment?.amountMoney?.amount,
-        chargedCurrency: response.payment?.amountMoney?.currency,
+        chargedAmount: payment?.amountMoney?.amount ?? response.payment?.amountMoney?.amount,
+        chargedCurrency: payment?.amountMoney?.currency ?? response.payment?.amountMoney?.currency,
         fallbackReference: reference,
       });
     } catch (error) {
       // Do not invent a paid state on uncertain failures; leave pending for reconcile/webhook.
       if (isUncertainSquareFailure(error)) {
         return { success: true, reference: "", status: "pending" };
+      }
+      const embedded = unwrapPaymentResponse(
+        (error as { body?: unknown; result?: unknown })?.body ||
+          (error as { result?: unknown })?.result ||
+          error,
+      );
+      if (embedded?.id) {
+        return toPaymentResult({
+          paymentId: embedded.id,
+          status: embedded.status,
+          expectedCents,
+          expectedCurrency: currency,
+          chargedAmount: embedded.amountMoney?.amount,
+          chargedCurrency: embedded.amountMoney?.currency,
+          fallbackReference: reference,
+        });
       }
       return { success: false, reference, status: "failed" };
     }
@@ -168,20 +216,22 @@ export class SquareProvider implements PaymentProvider {
     last4?: string;
     cardBrand?: string;
   } | null> {
-    if (!paymentId) return null;
+    if (!paymentId || !isSquarePaymentId(paymentId)) return null;
     try {
       const response = await this.api().payments.get({ paymentId });
+      const unwrapped = unwrapPaymentResponse(response);
       const payment = response.payment;
-      if (!payment?.id) return null;
-      const last4 = payment.cardDetails?.card?.last4;
+      const id = unwrapped?.id || payment?.id;
+      if (!id) return null;
+      const last4 = payment?.cardDetails?.card?.last4;
       return {
-        id: payment.id,
-        status: String(payment.status || ""),
-        referenceId: payment.referenceId || undefined,
-        totalCents: moneyToCents(payment.amountMoney),
-        refundedCents: moneyToCents(payment.refundedMoney),
+        id,
+        status: String(unwrapped?.status || payment?.status || ""),
+        referenceId: unwrapped?.referenceId || payment?.referenceId || undefined,
+        totalCents: moneyToCents(unwrapped?.amountMoney || payment?.amountMoney),
+        refundedCents: moneyToCents(payment?.refundedMoney),
         last4: last4 && /^\d{4}$/.test(last4) ? last4 : undefined,
-        cardBrand: payment.cardDetails?.card?.cardBrand || undefined,
+        cardBrand: payment?.cardDetails?.card?.cardBrand || undefined,
       };
     } catch {
       return null;

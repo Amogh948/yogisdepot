@@ -89,6 +89,11 @@ export const adminOrderController = {
     sendSuccess(res, result.data, "Orders fetched successfully", 200, result.pagination);
   }),
 
+  create: asyncHandler(async (req: Request, res: Response) => {
+    const order = await orderService.adminCreate(req.body);
+    sendSuccess(res, order, "Order created successfully", 201);
+  }),
+
   get: asyncHandler(async (req: Request, res: Response) => {
     const order = await orderService.getById(req.params.id);
     sendSuccess(res, order, "Order fetched successfully");
@@ -107,5 +112,15 @@ export const adminOrderController = {
   rejectRefund: asyncHandler(async (req: Request, res: Response) => {
     const order = await orderService.rejectRefundRequest(req.params.id, req.body?.adminNote);
     sendSuccess(res, order, "Refund request rejected");
+  }),
+
+  syncSquarePayment: asyncHandler(async (req: Request, res: Response) => {
+    const order = await orderService.syncSquarePayment(req.params.id);
+    sendSuccess(res, order, "Square payment synced");
+  }),
+
+  markPaymentReceived: asyncHandler(async (req: Request, res: Response) => {
+    const order = await orderService.markPaymentReceived(req.params.id, req.body);
+    sendSuccess(res, order, "Payment marked as received");
   }),
 };
