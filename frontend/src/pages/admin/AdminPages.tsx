@@ -3044,17 +3044,22 @@ export function AdminSettingsPage() {
           </option>
         ))}
       </Select>
-      <Input label="Default delivery fee (cents)" name="deliveryFeeCents" type="number" defaultValue={String(settings.deliveryFeeCents ?? 499)} />
+      <Input label="Fallback delivery fee (cents)" name="deliveryFeeCents" type="number" defaultValue={String(settings.deliveryFeeCents ?? 499)} />
       <p className="-mt-1 text-xs text-yd-muted">
         Used only before an address is chosen, or if no delivery areas exist. Once the customer postal code matches a{" "}
         <Link to="/admin/delivery-locations" className="font-semibold text-yd-green">
           Delivery area
         </Link>
-        , that area&apos;s fee is used for checkout and tax — not this default.
+        , that area&apos;s delivery fee is used for checkout and tax — not this fallback.
       </p>
-      <Input label="Free shipping threshold (cents)" name="freeShippingThresholdCents" type="number" defaultValue={String(settings.freeShippingThresholdCents ?? 7500)} />
+      <Input label="Fallback free shipping threshold (cents)" name="freeShippingThresholdCents" type="number" defaultValue={String(settings.freeShippingThresholdCents ?? 7500)} />
       <p className="-mt-1 text-xs text-yd-muted">
-        Cart merchandise at or above this amount gets free standard delivery. Set to 0 for free delivery on every order.
+        Used for cart/home progress before an address is known, and as a fallback for older delivery areas missing a
+        threshold. Per-area free shipping is configured under{" "}
+        <Link to="/admin/delivery-locations" className="font-semibold text-yd-green">
+          Delivery areas
+        </Link>
+        . Set to 0 for always-unlocked marketing banners when no address is selected.
       </p>
       <Input label="Platform fee (cents)" name="platformFeeCents" type="number" defaultValue={String(settings.platformFeeCents ?? 99)} />
       <Input label="Handling fee (cents)" name="handlingFeeCents" type="number" defaultValue={String(settings.handlingFeeCents ?? 49)} />

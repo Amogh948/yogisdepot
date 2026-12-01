@@ -60,6 +60,7 @@ export type AdminDeliveryLocation = {
   postalCodePrefix?: string;
   areaNames?: string[];
   deliveryFeeCents?: number;
+  freeShippingThresholdCents?: number;
   superfastDeliveryFeeCents?: number;
   sameDayEnabled?: boolean;
   sameDayCutoffTime?: string;

@@ -33,6 +33,7 @@ export type DeliveryLocationInput = {
   postalCodePrefix: string;
   areaNames: string[];
   deliveryFeeCents: number;
+  freeShippingThresholdCents: number;
   superfastDeliveryFeeCents: number;
   sameDayEnabled?: boolean;
   sameDayCutoffTime?: string | null;
@@ -130,6 +131,9 @@ export const deliveryLocationService = {
     if (input.deliveryFeeCents == null || input.deliveryFeeCents < 0) {
       throw new BadRequestError("Delivery fee must be zero or greater");
     }
+    if (input.freeShippingThresholdCents == null || input.freeShippingThresholdCents < 0) {
+      throw new BadRequestError("Free shipping threshold must be zero or greater");
+    }
     if (input.superfastDeliveryFeeCents == null || input.superfastDeliveryFeeCents < 0) {
       throw new BadRequestError("Superfast delivery fee must be zero or greater");
     }
@@ -141,6 +145,7 @@ export const deliveryLocationService = {
       postalCodePrefix,
       areaNames,
       deliveryFeeCents: Math.round(input.deliveryFeeCents),
+      freeShippingThresholdCents: Math.round(input.freeShippingThresholdCents),
       superfastDeliveryFeeCents: Math.round(input.superfastDeliveryFeeCents),
       sameDayEnabled: input.sameDayEnabled !== false,
       sameDayCutoffTime: normalizeCutoff(input.sameDayCutoffTime) || "16:00",
@@ -165,6 +170,12 @@ export const deliveryLocationService = {
     if (input.deliveryFeeCents !== undefined) {
       if (input.deliveryFeeCents < 0) throw new BadRequestError("Delivery fee must be zero or greater");
       row.deliveryFeeCents = Math.round(input.deliveryFeeCents);
+    }
+    if (input.freeShippingThresholdCents !== undefined) {
+      if (input.freeShippingThresholdCents < 0) {
+        throw new BadRequestError("Free shipping threshold must be zero or greater");
+      }
+      row.freeShippingThresholdCents = Math.round(input.freeShippingThresholdCents);
     }
     if (input.superfastDeliveryFeeCents !== undefined) {
       if (input.superfastDeliveryFeeCents < 0) {
@@ -252,6 +263,7 @@ export const deliveryLocationService = {
         deliverable: true,
         message: null as string | null,
         deliveryFeeCents: result.match?.deliveryFeeCents ?? null,
+        freeShippingThresholdCents: result.match?.freeShippingThresholdCents ?? null,
         location: result.match
           ? {
               id: String(result.match._id),
@@ -259,12 +271,19 @@ export const deliveryLocationService = {
               postalCodePrefix: result.match.postalCodePrefix,
               areaNames: result.match.areaNames,
               deliveryFeeCents: result.match.deliveryFeeCents,
+              freeShippingThresholdCents: result.match.freeShippingThresholdCents,
             }
           : null,
       };
     } catch (error) {
       if (error instanceof BadRequestError && error.message === UNDELIVERABLE_MESSAGE) {
-        return { deliverable: false, message: UNDELIVERABLE_MESSAGE, deliveryFeeCents: null, location: null };
+        return {
+          deliverable: false,
+          message: UNDELIVERABLE_MESSAGE,
+          deliveryFeeCents: null,
+          freeShippingThresholdCents: null,
+          location: null,
+        };
       }
       throw error;
     }

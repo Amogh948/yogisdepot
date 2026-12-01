@@ -48,6 +48,8 @@ export interface CheckoutBreakdown {
   scratchDiscountCents: number;
   couponDiscountCents: number;
   deliveryFeeCents: number;
+  /** Threshold used for this quote (area when matched, else global fallback). */
+  freeShippingThresholdCents: number;
   /** Base delivery after postal-code fee + free-shipping threshold (before superfast). */
   standardDeliveryFeeCents: number;
   /** Configured Superfast surcharge (always returned for UI). */
@@ -316,14 +318,18 @@ export const checkoutPricingService = {
       subtotalCents - couponDiscountCents - scratchDiscountCents,
     );
 
-    // Delivery fee comes from the matched postal area whenever a destination is known.
-    // Global settings.deliveryFeeCents is only a pre-address / no-areas fallback.
+    // Delivery fee + free-shipping threshold come from the matched postal area.
+    // Global PlatformSettings values are only a pre-address / no-areas / legacy-missing fallback.
     let standardDeliveryFeeCents = settings.deliveryFeeCents ?? 0;
+    let freeShippingThresholdCents = settings.freeShippingThresholdCents ?? 0;
     let locationSuperfastFeeCents: number | undefined;
     if (input.shippingDestination) {
       const match = await deliveryLocationService.findMatchingLocation(input.shippingDestination);
       if (match) {
         standardDeliveryFeeCents = Number(match.deliveryFeeCents ?? 0);
+        if (typeof match.freeShippingThresholdCents === "number") {
+          freeShippingThresholdCents = Number(match.freeShippingThresholdCents);
+        }
         if (match.superfastDeliveryFeeCents != null) {
           locationSuperfastFeeCents = Number(match.superfastDeliveryFeeCents);
         }
@@ -335,7 +341,7 @@ export const checkoutPricingService = {
         }
       }
     }
-    if (afterDiscounts >= (settings.freeShippingThresholdCents ?? 0)) {
+    if (afterDiscounts >= freeShippingThresholdCents) {
       standardDeliveryFeeCents = 0;
     }
     const deliverySpeed: DeliverySpeed =
@@ -430,6 +436,7 @@ export const checkoutPricingService = {
       scratchDiscountCents,
       couponDiscountCents,
       deliveryFeeCents,
+      freeShippingThresholdCents,
       standardDeliveryFeeCents,
       superfastDeliveryFeeCents,
       superfastSurchargeCents,

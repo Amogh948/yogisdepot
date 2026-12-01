@@ -25,6 +25,7 @@ export const deliveryLocationSchema = z.object({
   postalCodePrefix: z.string().trim().min(1).max(10),
   areaNames: areaNamesSchema,
   deliveryFeeCents: z.coerce.number().int().min(0),
+  freeShippingThresholdCents: z.coerce.number().int().min(0),
   superfastDeliveryFeeCents: z.coerce.number().int().min(0),
   sameDayEnabled: z.boolean().optional(),
   sameDayCutoffTime: z

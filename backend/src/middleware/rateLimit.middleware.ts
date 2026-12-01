@@ -23,3 +23,16 @@ export const authRateLimiter = rateLimit({
     errors: [],
   },
 });
+
+/** Storefront visit beacon — allow bursty SPA navigations without abusing the API. */
+export const visitRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many visit events, please try again later",
+    errors: [],
+  },
+});

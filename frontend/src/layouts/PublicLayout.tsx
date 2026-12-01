@@ -4,10 +4,12 @@ import { DesktopHeader, MobileHeader } from "../components/navigation/SiteHeader
 import { SiteFooter } from "../components/navigation/SiteFooter";
 import { ViewCartBar } from "../components/cart/ViewCartBar";
 import { DeliveryCoverageNotice } from "../components/commerce/DeliveryCoverageNotice";
+import { useVisitBeacon } from "../hooks/useVisitBeacon";
 
 export function PublicLayout() {
   const location = useLocation();
   const hideSearch = location.pathname === "/search";
+  useVisitBeacon();
 
   return (
     <div className="relative w-full bg-yd-bg">

@@ -83,18 +83,20 @@ export function AdminDeliveryLocationsPage() {
         }
       />
       <p className="mb-4 text-sm text-yd-muted">
-        Configure postal codes, covered area names, delivery fees, and same-day cutoffs. Checkout matches the customer
-        postal code and applies that area&apos;s fee (including tax). Same-day timers use each area&apos;s cutoff.
+        Configure postal codes, covered area names, delivery fees, free-shipping thresholds, and same-day cutoffs.
+        Checkout matches the customer postal code and applies that area&apos;s fee and free-shipping rule. Same-day
+        timers use each area&apos;s cutoff.
       </p>
       <section className="mb-5 rounded-2xl border border-yd-border/60 bg-white p-4 shadow-soft sm:p-5">
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>
             <p className="font-semibold text-yd-ink">Import from CSV</p>
             <p className="mt-0.5 text-sm text-yd-muted">
-              Template columns: Area Names, Zip Code, Delivery Fee (cents), Same-Day Delivery Cutoff (HH:mm), plus
-              optional same-day enabled, superfast fee, city, province, and active. Separate area names with a pipe
-              (Woodbine|Woodlands). Matching zip prefixes are updated; blank fee or cutoff cells keep the existing
-              values. New areas require a delivery fee; blank cutoff defaults to 16:00.
+              Template columns: Area Names, Zip Code, Delivery Fee (cents), Free Shipping Threshold (cents), Same-Day
+              Delivery Cutoff (HH:mm), plus optional same-day enabled, superfast fee, city, province, and active.
+              Separate area names with a pipe (Woodbine|Woodlands). Matching zip prefixes are updated; blank fee,
+              threshold, or cutoff cells keep the existing values. New areas require delivery fee and free-shipping
+              threshold; blank cutoff defaults to 16:00.
             </p>
           </div>
           <button
@@ -172,6 +174,12 @@ export function AdminDeliveryLocationsPage() {
                   </span>
                 </p>
                 <p className="text-xs text-yd-muted">
+                  Free shipping{" "}
+                  {(item.freeShippingThresholdCents ?? 0) <= 0
+                    ? "always"
+                    : `from ${formatCadFromCents(item.freeShippingThresholdCents ?? 0)}`}
+                </p>
+                <p className="text-xs text-yd-muted">
                   Same-day cutoff{" "}
                   {item.sameDayEnabled === false
                     ? "off"
@@ -231,6 +239,7 @@ export function AdminDeliveryLocationFormPage() {
     postalCodePrefix: string;
     areaNames: string[];
     deliveryFeeCents: number | "";
+    freeShippingThresholdCents: number | "";
     superfastDeliveryFeeCents: number | "";
     sameDayEnabled: boolean;
     sameDayCutoffTime: string;
@@ -239,6 +248,7 @@ export function AdminDeliveryLocationFormPage() {
     postalCodePrefix: "",
     areaNames: [""],
     deliveryFeeCents: 499,
+    freeShippingThresholdCents: 7500,
     superfastDeliveryFeeCents: 999,
     sameDayEnabled: true,
     sameDayCutoffTime: "16:00",
@@ -252,6 +262,7 @@ export function AdminDeliveryLocationFormPage() {
       postalCodePrefix: data.postalCodePrefix || "",
       areaNames: data.areaNames?.length ? [...data.areaNames] : [""],
       deliveryFeeCents: data.deliveryFeeCents ?? 499,
+      freeShippingThresholdCents: data.freeShippingThresholdCents ?? 7500,
       superfastDeliveryFeeCents: data.superfastDeliveryFeeCents ?? 999,
       sameDayEnabled: data.sameDayEnabled !== false,
       sameDayCutoffTime: data.sameDayCutoffTime || "16:00",
@@ -282,6 +293,10 @@ export function AdminDeliveryLocationFormPage() {
     form.deliveryFeeCents === "" || !Number.isFinite(Number(form.deliveryFeeCents))
       ? 0
       : Math.max(0, Math.round(Number(form.deliveryFeeCents)));
+  const freeShippingThresholdCents =
+    form.freeShippingThresholdCents === "" || !Number.isFinite(Number(form.freeShippingThresholdCents))
+      ? 0
+      : Math.max(0, Math.round(Number(form.freeShippingThresholdCents)));
   const superfastFeeCents =
     form.superfastDeliveryFeeCents === "" || !Number.isFinite(Number(form.superfastDeliveryFeeCents))
       ? 0
@@ -307,6 +322,7 @@ export function AdminDeliveryLocationFormPage() {
         postalCodePrefix: form.postalCodePrefix.trim().toUpperCase(),
         areaNames: cleanedAreaNames,
         deliveryFeeCents: feeCents,
+        freeShippingThresholdCents,
         superfastDeliveryFeeCents: superfastFeeCents,
         sameDayEnabled: form.sameDayEnabled,
         sameDayCutoffTime: form.sameDayCutoffTime.trim(),
@@ -396,6 +412,29 @@ export function AdminDeliveryLocationFormPage() {
         />
         <p className="text-xs text-yd-muted">
           Preview: {form.deliveryFeeCents === "" ? "—" : formatCadFromCents(feeCents)}
+        </p>
+        <Input
+          label="Free shipping threshold (CAD cents)"
+          type="number"
+          min={0}
+          step={1}
+          value={form.freeShippingThresholdCents}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setForm((p) => ({
+              ...p,
+              freeShippingThresholdCents: raw === "" ? "" : Number(raw),
+            }));
+          }}
+        />
+        <p className="text-xs text-yd-muted">
+          Cart merchandise at or above this amount gets free standard delivery in this area. Set to 0 for free
+          delivery on every order. Preview:{" "}
+          {form.freeShippingThresholdCents === ""
+            ? "—"
+            : freeShippingThresholdCents <= 0
+              ? "Always free"
+              : formatCadFromCents(freeShippingThresholdCents)}
         </p>
         <Input
           label="Superfast delivery surcharge (CAD cents)"

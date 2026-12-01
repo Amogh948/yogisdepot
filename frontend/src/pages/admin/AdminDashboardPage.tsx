@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { adminApi } from "../../services/api/admin.api";
@@ -5,7 +6,8 @@ import { PageHeader } from "../../layouts/DashboardLayout";
 import { Skeleton } from "../../components/ui/Feedback";
 import { formatCadFromCents } from "../../utils/money";
 
-type Metric = { revenueCents: number; orders: number };
+type TrafficMetric = { visitors: number; newVisitors: number; returningVisitors: number };
+type Metric = { revenueCents: number; orders: number } & Partial<TrafficMetric>;
 type NamedMetric = { name: string; orders: number; revenueCents: number };
 type ProductMetric = { id?: string; name: string; units: number; revenueCents: number; orders: number };
 type BrandMetric = { name: string; units: number; revenueCents: number; orders: number };
@@ -20,6 +22,7 @@ type RecentOrder = {
   totalCents: number;
   createdAt: string;
 };
+type TrafficPeriod = "today" | "last7" | "last30";
 
 type DashboardData = {
   revenueCents: number;
@@ -27,6 +30,7 @@ type DashboardData = {
   averageOrderCents: number;
   weekOverWeekPercent: number | null;
   periods: { today: Metric; last7: Metric; last30: Metric };
+  traffic: { today: TrafficMetric; last7: TrafficMetric; last30: TrafficMetric };
   topRegion: NamedMetric | null;
   topProduct: ProductMetric | null;
   topBrand: BrandMetric | null;
@@ -42,6 +46,18 @@ type DashboardData = {
   pendingOrders: number;
 };
 
+function emptyTraffic(): TrafficMetric {
+  return { visitors: 0, newVisitors: 0, returningVisitors: 0 };
+}
+
+function asTraffic(value: Partial<TrafficMetric> | undefined): TrafficMetric {
+  return {
+    visitors: Number(value?.visitors || 0),
+    newVisitors: Number(value?.newVisitors || 0),
+    returningVisitors: Number(value?.returningVisitors || 0),
+  };
+}
+
 function asDashboard(value: unknown): DashboardData {
   const data = (value || {}) as Partial<DashboardData>;
   return {
@@ -53,6 +69,11 @@ function asDashboard(value: unknown): DashboardData {
       today: data.periods?.today || { revenueCents: 0, orders: 0 },
       last7: data.periods?.last7 || { revenueCents: 0, orders: 0 },
       last30: data.periods?.last30 || { revenueCents: 0, orders: 0 },
+    },
+    traffic: {
+      today: asTraffic(data.traffic?.today || data.periods?.today),
+      last7: asTraffic(data.traffic?.last7 || data.periods?.last7),
+      last30: asTraffic(data.traffic?.last30 || data.periods?.last30),
     },
     topRegion: data.topRegion || null,
     topProduct: data.topProduct || null,
@@ -115,6 +136,30 @@ function RankBars({
   );
 }
 
+function TrafficSplit({ traffic }: { traffic: TrafficMetric }) {
+  const total = Math.max(traffic.visitors, traffic.newVisitors + traffic.returningVisitors, 1);
+  const newPct = Math.round((traffic.newVisitors / total) * 100);
+  const returningPct = Math.max(0, 100 - newPct);
+  return (
+    <div className="mt-4 space-y-3">
+      <div className="flex h-3 overflow-hidden rounded-full bg-yd-cream">
+        <div className="h-full bg-yd-green" style={{ width: `${newPct}%` }} title={`New ${newPct}%`} />
+        <div className="h-full bg-yd-forest/70" style={{ width: `${returningPct}%` }} title={`Returning ${returningPct}%`} />
+      </div>
+      <div className="grid grid-cols-2 gap-3 text-sm">
+        <div>
+          <p className="font-semibold text-yd-ink">{traffic.newVisitors}</p>
+          <p className="text-xs text-yd-muted">New visitors · {newPct}%</p>
+        </div>
+        <div>
+          <p className="font-semibold text-yd-ink">{traffic.returningVisitors}</p>
+          <p className="text-xs text-yd-muted">Returning · {returningPct}%</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function SalesChart({ points }: { points: ChartPoint[] }) {
   const max = Math.max(...points.map((point) => point.revenueCents), 1);
   const labelIndexes = new Set([0, Math.floor((points.length - 1) / 2), points.length - 1]);
@@ -143,6 +188,7 @@ function SalesChart({ points }: { points: ChartPoint[] }) {
 }
 
 export function AdminDashboardPage() {
+  const [trafficPeriod, setTrafficPeriod] = useState<TrafficPeriod>("last7");
   const query = useQuery({ queryKey: ["admin-analytics"], queryFn: () => adminApi.analytics() });
   if (query.isLoading) return <Skeleton className="h-64" />;
   if (query.isError) {
@@ -156,6 +202,9 @@ export function AdminDashboardPage() {
 
   const data = asDashboard(query.data?.data);
   const hasSales = data.totalOrders > 0;
+  const traffic = data.traffic[trafficPeriod] || emptyTraffic();
+  const trafficPeriodLabel =
+    trafficPeriod === "today" ? "Today" : trafficPeriod === "last7" ? "Last 7 days" : "Last 30 days";
 
   return (
     <div className="space-y-6">
@@ -185,6 +234,43 @@ export function AdminDashboardPage() {
           <p className="mt-2 font-display text-3xl text-yd-forest">{formatCadFromCents(data.averageOrderCents)}</p>
           <p className="mt-2 text-sm text-yd-muted">{data.totalOrders} paid orders</p>
         </article>
+      </section>
+
+      <section className="rounded-2xl border border-yd-border bg-white p-5 shadow-soft">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-[0.14em] text-yd-muted">Website visitors</p>
+            <p className="mt-2 font-display text-3xl text-yd-forest">{traffic.visitors}</p>
+            <p className="mt-1 text-sm text-yd-muted">
+              Unique visitors · {trafficPeriodLabel} (Calgary time)
+            </p>
+          </div>
+          <div className="flex gap-1 rounded-full border border-yd-border p-1">
+            {(
+              [
+                ["today", "Today"],
+                ["last7", "7 days"],
+                ["last30", "30 days"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                onClick={() => setTrafficPeriod(value)}
+                className={`rounded-full px-3 py-1.5 text-xs font-semibold ${
+                  trafficPeriod === value ? "bg-yd-forest text-white" : "text-yd-ink hover:bg-yd-cream"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <TrafficSplit traffic={traffic} />
+        <p className="mt-3 text-xs text-yd-muted">
+          New = first visit ever in this period. Returning = visited the site before. Tracked with a first-party
+          anonymous cookie — no IP addresses stored.
+        </p>
       </section>
 
       <section className="grid gap-3 lg:grid-cols-3">

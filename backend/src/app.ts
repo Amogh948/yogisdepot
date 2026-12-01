@@ -28,6 +28,7 @@ import { homeSectionRoutes } from "./routes/homeSection.routes";
 import { deliveryRoutes } from "./routes/delivery.routes";
 import { brandRoutes, settingsRoutes } from "./routes/publicCatalog.routes";
 import { exhibitionLeadRoutes } from "./routes/exhibitionLead.routes";
+import { visitRoutes } from "./routes/visit.routes";
 
 function hostnameOf(value: string): string | null {
   try {
@@ -116,6 +117,7 @@ export function createApp() {
   api.use("/brands", brandRoutes);
   api.use("/settings", settingsRoutes);
   api.use("/exhibition-leads", exhibitionLeadRoutes);
+  api.use("/visits", visitRoutes);
   api.use("/notifications", notificationRoutes);
   api.use("/admin", adminRoutes);
   api.use("/vendors", vendorRoutes);

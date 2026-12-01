@@ -13,6 +13,7 @@ import {
   rollupBrandSales,
   type ProductSalesLine,
 } from "./analytics.insights";
+import { visitService } from "./visit.service";
 
 function startOfDaysAgo(days: number): Date {
   const date = new Date();
@@ -179,7 +180,8 @@ export const analyticsService = {
         orders: line.orderIds.length,
       }));
 
-    const [customers, vendors, activeProducts, lowStock, pendingVendors, pendingOrders, recent] = await Promise.all([
+    const [customers, vendors, activeProducts, lowStock, pendingVendors, pendingOrders, recent, traffic] =
+      await Promise.all([
       User.countDocuments({ role: "customer" }),
       Vendor.countDocuments({ status: { $in: ["approved", "active"] } }),
       Product.countDocuments({ isActive: true }),
@@ -191,6 +193,7 @@ export const analyticsService = {
         .limit(6)
         .select("orderNumber totalCents total shippingAddress.city shippingAddress.state orderStatus createdAt customerId")
         .populate("customerId", "firstName lastName"),
+      visitService.trafficOverview(now),
     ]);
 
     const totals = facetRow?.totals?.[0];
@@ -222,11 +225,24 @@ export const analyticsService = {
       averageOrderCents: totalOrders > 0 ? Math.round(revenueCents / totalOrders) : 0,
       weekOverWeekPercent: percentChange(last7?.revenueCents || 0, previous7?.revenueCents || 0),
       periods: {
-        today: { revenueCents: today?.revenueCents || 0, orders: today?.orders || 0 },
-        last7: { revenueCents: last7?.revenueCents || 0, orders: last7?.orders || 0 },
+        today: {
+          revenueCents: today?.revenueCents || 0,
+          orders: today?.orders || 0,
+          ...traffic.periods.today,
+        },
+        last7: {
+          revenueCents: last7?.revenueCents || 0,
+          orders: last7?.orders || 0,
+          ...traffic.periods.last7,
+        },
         previous7: { revenueCents: previous7?.revenueCents || 0, orders: previous7?.orders || 0 },
-        last30: { revenueCents: last30?.revenueCents || 0, orders: last30?.orders || 0 },
+        last30: {
+          revenueCents: last30?.revenueCents || 0,
+          orders: last30?.orders || 0,
+          ...traffic.periods.last30,
+        },
       },
+      traffic: traffic.periods,
       topRegion: regions[0] || null,
       topProduct: topProducts[0] || null,
       topBrand: topBrands[0] || null,

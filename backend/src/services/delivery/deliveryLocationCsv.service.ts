@@ -7,6 +7,7 @@ export const DELIVERY_CSV_HEADERS = [
   "areaNames",
   "postalCodePrefix",
   "deliveryFeeCents",
+  "freeShippingThresholdCents",
   "sameDayCutoffTime",
   "sameDayEnabled",
   "superfastDeliveryFeeCents",
@@ -22,6 +23,7 @@ export const DELIVERY_CSV_TEMPLATE_HEADERS = [
   "Area Names",
   "Zip Code",
   "Delivery Fee (cents)",
+  "Free Shipping Threshold (cents)",
   "Same-Day Delivery Cutoff",
   "Same-Day Enabled",
   "Superfast Delivery Fee (cents)",
@@ -44,6 +46,9 @@ const HEADER_ALIASES: Record<string, DeliveryCsvHeader> = {
   zip: "postalCodePrefix",
   deliveryfeecents: "deliveryFeeCents",
   deliveryfee: "deliveryFeeCents",
+  freeshippingthresholdcents: "freeShippingThresholdCents",
+  freeshippingthreshold: "freeShippingThresholdCents",
+  freeshipping: "freeShippingThresholdCents",
   samedaycutofftime: "sameDayCutoffTime",
   samedaydeliverycutoff: "sameDayCutoffTime",
   samedaycutoff: "sameDayCutoffTime",
@@ -109,7 +114,7 @@ function rowValue(row: CsvRow, key: DeliveryCsvHeader): string | undefined {
 export const deliveryLocationCsvService = {
   templateCsv() {
     return `${DELIVERY_CSV_TEMPLATE_HEADERS.join(",")}
-Woodbine|Woodlands,T2W,499,16:00,true,999,Calgary,AB,true
+Woodbine|Woodlands,T2W,499,7500,16:00,true,999,Calgary,AB,true
 `;
   },
 
@@ -151,6 +156,11 @@ Woodbine|Woodlands,T2W,499,16:00,true,999,Calgary,AB,true
         .replace(/[^A-Z0-9]/g, "");
       const names = areaNames(rowValue(row, "areaNames"));
       const deliveryFeeCents = parseCents(rowValue(row, "deliveryFeeCents"), "deliveryFeeCents", errors);
+      const freeShippingThresholdCents = parseCents(
+        rowValue(row, "freeShippingThresholdCents"),
+        "freeShippingThresholdCents",
+        errors,
+      );
       const superfastDeliveryFeeCents = parseCents(
         rowValue(row, "superfastDeliveryFeeCents"),
         "superfastDeliveryFeeCents",
@@ -167,6 +177,9 @@ Woodbine|Woodlands,T2W,499,16:00,true,999,Calgary,AB,true
       if (!existing) {
         if (deliveryFeeCents == null) {
           errors.push("deliveryFeeCents (Delivery Fee) is required for a new area");
+        }
+        if (freeShippingThresholdCents == null) {
+          errors.push("freeShippingThresholdCents (Free Shipping Threshold) is required for a new area");
         }
         if (superfastDeliveryFeeCents == null) {
           errors.push("superfastDeliveryFeeCents is required for a new area");
@@ -205,6 +218,7 @@ Woodbine|Woodlands,T2W,499,16:00,true,999,Calgary,AB,true
             postalCodePrefix,
             areaNames: names,
             ...(deliveryFeeCents != null ? { deliveryFeeCents } : {}),
+            ...(freeShippingThresholdCents != null ? { freeShippingThresholdCents } : {}),
             ...(superfastDeliveryFeeCents != null ? { superfastDeliveryFeeCents } : {}),
             ...(sameDayCutoffRaw ? { sameDayCutoffTime: sameDayCutoffRaw } : {}),
             ...(sameDayEnabledRaw != null && sameDayEnabledRaw.trim() !== ""
@@ -220,6 +234,7 @@ Woodbine|Woodlands,T2W,499,16:00,true,999,Calgary,AB,true
             postalCodePrefix,
             areaNames: names,
             deliveryFeeCents: deliveryFeeCents!,
+            freeShippingThresholdCents: freeShippingThresholdCents!,
             superfastDeliveryFeeCents: superfastDeliveryFeeCents!,
             sameDayCutoffTime: sameDayCutoffRaw || "16:00",
             sameDayEnabled: parseBool(sameDayEnabledRaw, true),

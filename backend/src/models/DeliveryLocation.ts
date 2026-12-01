@@ -1,5 +1,8 @@
 import mongoose, { Document, Model, Schema } from "mongoose";
-import { DEFAULT_SUPERFAST_DELIVERY_FEE_CENTS } from "../config/constants";
+import {
+  DEFAULT_FREE_SHIPPING_THRESHOLD_CENTS,
+  DEFAULT_SUPERFAST_DELIVERY_FEE_CENTS,
+} from "../config/constants";
 import { CA_PROVINCES, CaProvince } from "./CanadianTaxRate";
 
 export interface DeliveryLocationDocument extends Document {
@@ -14,6 +17,11 @@ export interface DeliveryLocationDocument extends Document {
   areaNames: string[];
   /** Standard delivery fee for this area in CAD cents. */
   deliveryFeeCents: number;
+  /**
+   * Cart merchandise (after product discounts) at or above this (CAD cents) gets free standard delivery.
+   * 0 = free standard delivery for every order in this area.
+   */
+  freeShippingThresholdCents: number;
   /** Superfast surcharge for this area in CAD cents (added on top of standard / free base). */
   superfastDeliveryFeeCents: number;
   /** When false, same-day promises are off for this postal area. */
@@ -38,6 +46,12 @@ const deliveryLocationSchema = new Schema<DeliveryLocationDocument>(
     postalCodePrefix: { type: String, required: true, trim: true, uppercase: true },
     areaNames: { type: [String], default: [] },
     deliveryFeeCents: { type: Number, required: true, min: 0, default: 499 },
+    freeShippingThresholdCents: {
+      type: Number,
+      required: true,
+      min: 0,
+      default: DEFAULT_FREE_SHIPPING_THRESHOLD_CENTS,
+    },
     superfastDeliveryFeeCents: {
       type: Number,
       required: true,
