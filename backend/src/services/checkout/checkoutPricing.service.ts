@@ -284,19 +284,20 @@ export const checkoutPricingService = {
     let pendingCouponCode: string | undefined;
     if (input.couponCode) {
       try {
-        const applied = await couponService.applyCents(input.couponCode, input.userId, subtotalCents);
-        couponFeeCategory = couponService.feeCategoryOf(applied.coupon);
-        pendingCouponCode = applied.coupon.couponCode;
+        const coupon = await couponService.assertRedeemable(input.couponCode, input.userId, subtotalCents);
+        couponFeeCategory = couponService.feeCategoryOf(coupon);
+        pendingCouponCode = coupon.couponCode;
         if (couponFeeCategory === "product") {
+          const applied = await couponService.applyCents(input.couponCode, input.userId, subtotalCents);
           couponDiscountCents = applied.amountCents;
+          couponSnapshot = {
+            code: applied.coupon.couponCode,
+            discountType: applied.coupon.discountType,
+            discountValue: applied.coupon.discountValue,
+            amountCents: applied.amountCents,
+            feeCategory: couponFeeCategory,
+          };
         }
-        couponSnapshot = {
-          code: applied.coupon.couponCode,
-          discountType: applied.coupon.discountType,
-          discountValue: applied.coupon.discountValue,
-          amountCents: applied.amountCents,
-          feeCategory: couponFeeCategory,
-        };
       } catch (error) {
         if (input.softCouponFailure && error instanceof BadRequestError) {
           couponError = error.message;
@@ -389,6 +390,12 @@ export const checkoutPricingService = {
         }
         const applied = await couponService.applyCents(pendingCouponCode, input.userId, subtotalCents, {
           baseCents: feeBaseCents,
+          fees: {
+            deliveryFeeCents,
+            platformFeeCents,
+            handlingFeeCents,
+            smallCartFeeCents,
+          },
         });
         couponDiscountCents = applied.amountCents;
         couponSnapshot = {

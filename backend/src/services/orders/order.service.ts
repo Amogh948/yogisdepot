@@ -13,9 +13,12 @@ import {
 import { BadRequestError, ForbiddenError, NotFoundError } from "../../errors/AppError";
 import { Address } from "../../models/Address";
 import { Cart } from "../../models/Cart";
+import { Coupon } from "../../models/Coupon";
 import { CouponRedemption } from "../../models/CouponRedemption";
+import { InventoryReservation } from "../../models/InventoryReservation";
 import { Order, OrderDocument, ShippingAddressSnapshot } from "../../models/Order";
 import { Product } from "../../models/Product";
+import { UserScratchReward } from "../../models/UserScratchReward";
 import { Sku } from "../../models/Sku";
 import { User } from "../../models/User";
 import { Vendor } from "../../models/Vendor";
@@ -1193,6 +1196,43 @@ export const orderService = {
       throw new NotFoundError("Order not found");
     }
     return order;
+  },
+
+  async adminDelete(id: string) {
+    const order = await Order.findById(id);
+    if (!order) {
+      throw new NotFoundError("Order not found");
+    }
+
+    // Cancel already released reserved / legacy stock. Paid orders keep sold
+    // reservations until restockSoldForOrder returns that quantity.
+    if (order.orderStatus !== "cancelled") {
+      await this.releaseStock(order);
+    }
+    await inventoryReservationService.restockSoldForOrder(String(order._id));
+
+    const redemptions = await CouponRedemption.find({ orderId: order._id });
+    for (const redemption of redemptions) {
+      await Coupon.updateOne(
+        { _id: redemption.couponId, usedCount: { $gt: 0 } },
+        { $inc: { usedCount: -1 } },
+      );
+    }
+    await CouponRedemption.deleteMany({ orderId: order._id });
+
+    if (order.scratchRewardId) {
+      const reward = await UserScratchReward.findById(order.scratchRewardId);
+      if (reward && reward.status === "redeemed" && String(reward.redeemedOrderId) === String(order._id)) {
+        reward.status = reward.expiresAt.getTime() < Date.now() ? "expired" : "issued";
+        reward.redeemedAt = undefined;
+        reward.redeemedOrderId = undefined;
+        await reward.save();
+      }
+    }
+
+    await InventoryReservation.deleteMany({ orderId: order._id });
+    await Order.deleteOne({ _id: order._id });
+    return { id: String(order._id), orderNumber: order.orderNumber };
   },
 
   async updateStatus(

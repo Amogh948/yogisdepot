@@ -8,6 +8,14 @@ import { formatCadFromCents } from "../../utils/money";
 import { ApiError } from "../../services/api/client";
 import { useToastStore } from "../../store/toast.store";
 
+function feeCategoryLabel(category?: EligibleCoupon["feeCategory"]) {
+  if (category === "delivery") return "delivery fee";
+  if (category === "platform") return "platform fee";
+  if (category === "handling") return "handling fee";
+  if (category === "small_cart") return "small cart fee";
+  return "";
+}
+
 function CouponCard({
   coupon,
   appliedCode,
@@ -32,7 +40,9 @@ function CouponCard({
         <p className="font-semibold tracking-wide text-yd-ink">{coupon.code}</p>
         <p className="text-sm text-yd-ink">
           {coupon.isApplicable || isApplied
-            ? `Extra ${formatCadFromCents(coupon.discountAmountCents)} OFF`
+            ? `Extra ${formatCadFromCents(coupon.discountAmountCents)} OFF${
+                feeCategoryLabel(coupon.feeCategory) ? ` ${feeCategoryLabel(coupon.feeCategory)}` : ""
+              }`
             : coupon.description}
         </p>
         <p className="mt-0.5 text-xs text-yd-muted">

@@ -101,6 +101,11 @@ export const adminOrderController = {
     sendSuccess(res, order, "Order fetched successfully");
   }),
 
+  remove: asyncHandler(async (req: Request, res: Response) => {
+    const result = await orderService.adminDelete(req.params.id);
+    sendSuccess(res, result, "Order deleted successfully");
+  }),
+
   updateStatus: asyncHandler(async (req: Request, res: Response) => {
     const order = await orderService.updateStatus(req.params.id, req.body);
     sendSuccess(res, order, "Order status updated");

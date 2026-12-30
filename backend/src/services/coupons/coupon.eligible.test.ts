@@ -146,4 +146,34 @@ describe("couponService.listEligible", () => {
     expect(rows[0].isApplicable).toBe(true);
     expect(rows[0].description).toMatch(/delivery fee/i);
   });
+
+  it("does not cap a platform-fee coupon at merchandise MRP", async () => {
+    const platformCoupon = {
+      couponCode: "PLAT299",
+      discountType: "fixed" as const,
+      discountValue: 299,
+      minimumOrderValueCents: 0,
+      startDate: new Date("2020-01-01"),
+      endDate: new Date("2030-01-01"),
+      usedCount: 0,
+      perUserLimit: 5,
+      isActive: true,
+      _id: "c5",
+      feeCategory: "platform",
+    };
+    vi.mocked(Coupon.find).mockImplementation(
+      () =>
+        ({
+          sort: vi.fn(async () => [platformCoupon]),
+        }) as never,
+    );
+    vi.mocked(Coupon.findOne).mockImplementation(
+      (async ({ couponCode }: { couponCode: string }) =>
+        couponCode === "PLAT299" ? platformCoupon : null) as never,
+    );
+    const rows = await couponService.listEligible("user1", 159, { platformFeeCents: 299 });
+    expect(rows[0].discountAmountCents).toBe(299);
+    expect(rows[0].isApplicable).toBe(true);
+    expect(rows[0].description).toMatch(/platform fee/i);
+  });
 });

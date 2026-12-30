@@ -104,6 +104,27 @@ export const inventoryReservationService = {
     }
   },
 
+  /** SOLD → available stock (admin order delete). */
+  async restockSoldForOrder(orderId: string, session?: ClientSession) {
+    const opts = session ? { session } : {};
+    const reservations = await InventoryReservation.find({
+      orderId,
+      status: "sold",
+    }).session(session || null);
+    for (const reservation of reservations) {
+      const updated = await Inventory.findOneAndUpdate(
+        { skuId: reservation.skuId, warehouseId: reservation.warehouseId },
+        { $inc: { availableQuantity: reservation.quantity } },
+        { new: true, ...opts },
+      );
+      if (!updated) {
+        throw new BadRequestError("Unable to restock sold inventory");
+      }
+      reservation.status = "released";
+      await reservation.save(opts);
+    }
+  },
+
   async expireStale(now = new Date()) {
     const stale = await InventoryReservation.find({
       status: "reserved",

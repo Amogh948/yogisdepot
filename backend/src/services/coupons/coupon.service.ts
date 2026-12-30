@@ -149,12 +149,7 @@ export const couponService = {
     return coupon;
   },
 
-  async applyCents(
-    code: string,
-    userId: string,
-    subtotalCents: number,
-    options?: { baseCents?: number },
-  ): Promise<AppliedCoupon> {
+  async assertRedeemable(code: string, userId: string, subtotalCents: number) {
     const coupon = await Coupon.findOne({ couponCode: code.toUpperCase() });
     if (!coupon || !coupon.isActive) {
       throw new BadRequestError("Invalid coupon code");
@@ -177,9 +172,36 @@ export const couponService = {
     if (userUses >= coupon.perUserLimit) {
       throw new BadRequestError("You have already used this coupon");
     }
+    return coupon;
+  },
 
-    const baseCents =
-      typeof options?.baseCents === "number" ? options.baseCents : subtotalCents;
+  discountBaseCents(
+    coupon: CouponDocument,
+    subtotalCents: number,
+    options?: { baseCents?: number; fees?: CouponFeeBases },
+  ): number {
+    if (typeof options?.baseCents === "number") {
+      return Math.max(0, options.baseCents);
+    }
+    const category = feeCategoryOf(coupon);
+    if (category === "product") {
+      return Math.max(0, subtotalCents);
+    }
+    const feeBase = feeBaseCents(category, options?.fees) ?? 0;
+    if (feeBase <= 0) {
+      throw new BadRequestError("This coupon does not apply because the selected fee is currently zero");
+    }
+    return feeBase;
+  },
+
+  async applyCents(
+    code: string,
+    userId: string,
+    subtotalCents: number,
+    options?: { baseCents?: number; fees?: CouponFeeBases },
+  ): Promise<AppliedCoupon> {
+    const coupon = await this.assertRedeemable(code, userId, subtotalCents);
+    const baseCents = this.discountBaseCents(coupon, subtotalCents, options);
     const amountCents = computeDiscountCents(coupon, baseCents);
     return { coupon, amountCents, amount: amountCents / 100 };
   },
@@ -228,12 +250,8 @@ export const couponService = {
           feeCategory: category,
         };
         try {
-          const feeBase = feeBaseCents(category, fees);
-          if (category !== "product" && (feeBase ?? 0) <= 0) {
-            throw new BadRequestError("This coupon does not apply because the selected fee is currently zero");
-          }
           const applied = await this.applyCents(coupon.couponCode, userId, subtotalCents, {
-            baseCents: feeBase,
+            fees,
           });
           return {
             ...base,

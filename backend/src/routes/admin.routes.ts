@@ -128,6 +128,7 @@ router.get("/orders/export", adminOrderController.exportDaily);
 router.get("/orders", adminOrderController.list);
 router.post("/orders", validate(adminCreateOrderSchema), adminOrderController.create);
 router.get("/orders/:id", adminOrderController.get);
+router.delete("/orders/:id", adminOrderController.remove);
 router.patch("/orders/:id/status", validate(orderStatusSchema), adminOrderController.updateStatus);
 router.post(
   "/orders/:id/refund-request/approve",

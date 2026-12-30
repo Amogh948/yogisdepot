@@ -1829,6 +1829,7 @@ function edmontonToday(): string {
 
 export function AdminOrdersPage() {
   const toast = useToastStore((s) => s.push);
+  const queryClient = useQueryClient();
   const [listFilter, setListFilter] = useState<"all" | "refund_requested">("all");
   const query = useQuery({
     queryKey: ["admin-orders", listFilter],
@@ -1841,6 +1842,8 @@ export function AdminOrdersPage() {
   const items = query.data?.items || [];
   const [reportDate, setReportDate] = useState(edmontonToday);
   const [exporting, setExporting] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; orderNumber: string; paid: boolean } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const downloadReport = async () => {
     setExporting(true);
@@ -1919,27 +1922,75 @@ export function AdminOrdersPage() {
       ) : null}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         {items.map((order) => (
-          <Link
+          <article
             key={order.orderNumber}
-            to={`/admin/orders/${entityId(order)}`}
             className="overflow-hidden rounded-2xl border border-yd-border/60 bg-white shadow-soft transition hover:border-yd-green/40"
           >
-            {adminCardImage(order.items[0]?.productImage, order.items[0]?.productName)}
-            <div className="space-y-1 p-3">
-              <p className="font-semibold">{order.orderNumber}</p>
-              <p className="text-sm">{formatCad(order.total)}</p>
-              <p className="text-xs text-yd-muted">
-                {order.items.length} item{order.items.length === 1 ? "" : "s"}
-                {order.createdAt ? ` · ${new Date(order.createdAt).toLocaleDateString("en-CA")}` : ""}
-              </p>
-              <div className="flex flex-wrap gap-1">
-                <Badge>{ADMIN_ORDER_STATUS_LABEL[order.orderStatus] || order.orderStatus.replace(/_/g, " ")}</Badge>
-                {order.refundRequestStatus === "requested" ? <Badge tone="saffron">Refund requested</Badge> : null}
+            <Link to={`/admin/orders/${entityId(order)}`} className="block">
+              {adminCardImage(order.items[0]?.productImage, order.items[0]?.productName)}
+              <div className="space-y-1 p-3 pb-2">
+                <p className="font-semibold">{order.orderNumber}</p>
+                <p className="text-sm">{formatCad(order.total)}</p>
+                <p className="text-xs text-yd-muted">
+                  {order.items.length} item{order.items.length === 1 ? "" : "s"}
+                  {order.createdAt ? ` · ${new Date(order.createdAt).toLocaleDateString("en-CA")}` : ""}
+                </p>
+                <div className="flex flex-wrap gap-1">
+                  <Badge>{ADMIN_ORDER_STATUS_LABEL[order.orderStatus] || order.orderStatus.replace(/_/g, " ")}</Badge>
+                  {order.refundRequestStatus === "requested" ? <Badge tone="saffron">Refund requested</Badge> : null}
+                </div>
               </div>
+            </Link>
+            <div className="px-3 pb-3">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  setDeleteTarget({
+                    id: entityId(order),
+                    orderNumber: order.orderNumber,
+                    paid: order.paymentStatus === "paid",
+                  })
+                }
+              >
+                Delete
+              </Button>
             </div>
-          </Link>
+          </article>
         ))}
       </div>
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Delete order"
+        body={
+          deleteTarget
+            ? `Permanently delete ${deleteTarget.orderNumber}? Inventory is restored and coupon usage is reversed.${
+                deleteTarget.paid ? " Paid amounts are not refunded automatically." : ""
+              }`
+            : ""
+        }
+        confirmLabel="Delete"
+        confirmPending={deleting}
+        onClose={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+        onConfirm={async () => {
+          if (!deleteTarget) return;
+          setDeleting(true);
+          try {
+            await adminApi.deleteOrder(deleteTarget.id);
+            toast(`Order ${deleteTarget.orderNumber} deleted`);
+            setDeleteTarget(null);
+            await query.refetch();
+            await queryClient.invalidateQueries({ queryKey: ["admin-orders"] });
+          } catch (error) {
+            toast(error instanceof ApiError ? error.message : "Could not delete order", "error");
+          } finally {
+            setDeleting(false);
+          }
+        }}
+      />
     </div>
   );
 }
@@ -2163,6 +2214,7 @@ function AdminRefundRequestPanel({
 
 export function AdminOrderDetailPage() {
   const { id = "" } = useParams();
+  const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToastStore((s) => s.push);
   const query = useQuery({ queryKey: ["admin-order", id], queryFn: () => adminApi.order(id), enabled: Boolean(id) });
@@ -2170,6 +2222,8 @@ export function AdminOrderDetailPage() {
   const [paymentLinkEmail, setPaymentLinkEmail] = useState("");
   const [sendingEmail, setSendingEmail] = useState(false);
   const [sendingLink, setSendingLink] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const order = query.data?.data;
   if (query.isLoading) return <Skeleton className="h-40" />;
   if (!order) {
@@ -2184,7 +2238,14 @@ export function AdminOrderDetailPage() {
     <div className="w-full space-y-4">
       <PageHeader
         title={order.orderNumber}
-        action={<AdminBackLink fallback="/admin/orders" />}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" variant="outline" onClick={() => setDeleteOpen(true)}>
+              Delete order
+            </Button>
+            <AdminBackLink fallback="/admin/orders" />
+          </div>
+        }
       />
       <div className="rounded-2xl bg-white p-4 shadow-soft">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2409,6 +2470,30 @@ export function AdminOrderDetailPage() {
           </p>
         </section>
       ) : null}
+      <ConfirmDialog
+        open={deleteOpen}
+        title="Delete order"
+        body={`Permanently delete ${order.orderNumber}? Inventory is restored and coupon usage is reversed.${
+          order.paymentStatus === "paid" ? " Paid amounts are not refunded automatically." : ""
+        }`}
+        confirmLabel="Delete"
+        confirmPending={deleting}
+        onClose={() => {
+          if (!deleting) setDeleteOpen(false);
+        }}
+        onConfirm={async () => {
+          setDeleting(true);
+          try {
+            await adminApi.deleteOrder(entityId(order));
+            toast(`Order ${order.orderNumber} deleted`);
+            await queryClient.invalidateQueries({ queryKey: ["admin-orders"] });
+            navigate("/admin/orders");
+          } catch (error) {
+            toast(error instanceof ApiError ? error.message : "Could not delete order", "error");
+            setDeleting(false);
+          }
+        }}
+      />
     </div>
   );
 }

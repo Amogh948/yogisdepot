@@ -227,6 +227,7 @@ export const adminApi = {
     return response.data as Blob;
   },
   order: (id: string) => unwrap<Order>(api.get(`/admin/orders/${id}`)),
+  deleteOrder: (id: string) => unwrap<{ id: string; orderNumber: string }>(api.delete(`/admin/orders/${id}`)),
   createOrder: (payload: Record<string, unknown>) => unwrap<Order>(api.post("/admin/orders", payload)),
   orderStatus: (
     id: string,
