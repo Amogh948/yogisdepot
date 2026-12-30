@@ -3,13 +3,16 @@ import { env } from "../../config/env";
 import { Order, OrderDocument } from "../../models/Order";
 import { getPlatformSettings } from "../../models/PlatformSettings";
 import { User } from "../../models/User";
+import { BadRequestError, NotFoundError } from "../../errors/AppError";
 import { logger } from "../../utils/logger";
 import { SquareProvider } from "../payments/square.provider";
 import { estimatedDeliveryLabel } from "./deliveryEstimate";
 import { enqueueEmail, sendEmail } from "./mailer.service";
 import {
   buildOrderConfirmationEmail,
+  buildOrderDetailsEmail,
   buildOrderStatusEmail,
+  buildPaymentLinkEmail,
   buildStaffOrderNotifyEmail,
   type EmailBillInput,
 } from "./orderEmail.templates";
@@ -139,6 +142,7 @@ export function billFromOrder(order: OrderDocument): EmailBillInput {
     productDiscountCents: order.productDiscountCents || 0,
     couponDiscountCents,
     couponCode: order.coupon?.code,
+    couponFeeCategory: order.couponFeeCategory || order.coupon?.feeCategory,
     scratchDiscountCents: order.scratchDiscountCents || 0,
     scratchRewardCode: order.scratchRewardCode,
     platformFeeCents: order.platformFeeCents || 0,
@@ -264,4 +268,70 @@ async function deliverOrderStatus(orderId: string, status: OrderStatus): Promise
   } catch (error) {
     logger.error("Order status email failed", { orderId, status, message: errorMessage(error) });
   }
+}
+
+function normalizeEmail(value: string): string {
+  return String(value || "").trim().toLowerCase();
+}
+
+export async function sendOrderDetailsToEmail(orderId: string, email: string): Promise<{ to: string; result: "sent" | "skipped" }> {
+  const to = normalizeEmail(email);
+  if (!to.includes("@")) {
+    throw new BadRequestError("Enter a valid email address");
+  }
+  const order = await Order.findById(orderId);
+  if (!order) {
+    throw new NotFoundError("Order not found");
+  }
+  const recipient = await customerRecipient(order.customerId);
+  const message = buildOrderDetailsEmail({
+    orderNumber: order.orderNumber,
+    customerName: recipient?.firstName,
+    items: emailItemsFromOrder(order),
+    bill: billFromOrder(order),
+    address: order.shippingAddress,
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    orderStatus: order.orderStatus,
+  });
+  const result = await sendEmail({ to, ...message });
+  logger.info("Admin order details email finished", {
+    orderId,
+    orderNumber: order.orderNumber,
+    to,
+    result,
+  });
+  return { to, result };
+}
+
+export async function sendPaymentLinkEmail(input: {
+  orderId: string;
+  token: string;
+  email: string;
+  expiresAt: Date;
+}): Promise<{ to: string; result: "sent" | "skipped" }> {
+  const to = normalizeEmail(input.email);
+  const order = await Order.findById(input.orderId);
+  if (!order) {
+    throw new NotFoundError("Order not found");
+  }
+  const payUrl = `${env.CLIENT_URL.replace(/\/$/, "")}/pay/${encodeURIComponent(input.token)}`;
+  const recipient = await customerRecipient(order.customerId);
+  const message = buildPaymentLinkEmail({
+    orderNumber: order.orderNumber,
+    customerName: recipient?.firstName,
+    items: emailItemsFromOrder(order),
+    bill: { ...billFromOrder(order), totalLabel: "Total due" },
+    payUrl,
+    expiresAt: input.expiresAt,
+    totalCents: centsFromStored(order.totalCents, order.total),
+  });
+  const result = await sendEmail({ to, ...message });
+  logger.info("Payment link email finished", {
+    orderId: input.orderId,
+    orderNumber: order.orderNumber,
+    to,
+    result,
+  });
+  return { to, result };
 }

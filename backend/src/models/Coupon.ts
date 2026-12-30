@@ -1,5 +1,5 @@
 import mongoose, { Document, Model, Schema } from "mongoose";
-import { DISCOUNT_TYPES, DiscountType } from "../config/constants";
+import { COUPON_FEE_CATEGORIES, CouponFeeCategory, DISCOUNT_TYPES, DiscountType } from "../config/constants";
 
 export interface CouponDocument extends Document {
   couponCode: string;
@@ -17,6 +17,11 @@ export interface CouponDocument extends Document {
   usedCount: number;
   perUserLimit: number;
   isActive: boolean;
+  /** When set, only this customer can redeem the coupon. */
+  assignedCustomerId?: import("mongoose").Types.ObjectId;
+  assignedCustomerEmail?: string;
+  /** Which bill line the discount is subtracted from. Defaults to product cost. */
+  feeCategory: CouponFeeCategory;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -36,12 +41,16 @@ const couponSchema = new Schema<CouponDocument>(
     usedCount: { type: Number, default: 0, min: 0 },
     perUserLimit: { type: Number, default: 1, min: 1 },
     isActive: { type: Boolean, default: true },
+    assignedCustomerId: { type: Schema.Types.ObjectId, ref: "User" },
+    assignedCustomerEmail: { type: String, lowercase: true, trim: true },
+    feeCategory: { type: String, enum: COUPON_FEE_CATEGORIES, default: "product" },
   },
   { timestamps: true },
 );
 
 couponSchema.index({ couponCode: 1 }, { unique: true });
 couponSchema.index({ isActive: 1, startDate: 1, endDate: 1 });
+couponSchema.index({ assignedCustomerId: 1 });
 
 couponSchema.set("toJSON", {
   transform: (_doc, ret) => {

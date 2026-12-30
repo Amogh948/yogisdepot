@@ -205,7 +205,8 @@ export interface Order {
     hasTaxableGrocery?: boolean;
     deliveryFeeTaxed?: boolean;
   };
-  coupon?: { code: string; amount: number; amountCents?: number };
+  coupon?: { code: string; amount: number; amountCents?: number; feeCategory?: string };
+  couponFeeCategory?: string;
   shippingAddress: Address;
   paymentMethod: "cod" | "square" | "mock_online" | "razorpay" | "interac" | "manual";
   paymentStatus: string;
@@ -282,6 +283,8 @@ export interface Coupon {
   usedCount: number;
   perUserLimit: number;
   isActive: boolean;
+  assignedCustomerEmail?: string;
+  feeCategory?: "product" | "delivery" | "platform" | "handling" | "small_cart";
 }
 
 export interface NotificationItem {

@@ -606,7 +606,13 @@ export function CheckoutPage() {
     couponDiscountCents?: number;
     totalSavingsCents?: number;
     couponError?: string;
-    couponSnapshot?: { code?: string; discountType?: string; discountValue?: number; amountCents?: number };
+    couponSnapshot?: {
+      code?: string;
+      discountType?: string;
+      discountValue?: number;
+      amountCents?: number;
+      feeCategory?: string;
+    };
     taxSnapshot?: {
       jurisdiction?: string;
       components?: Array<{ type: string; taxAmountCents: number }>;
@@ -638,6 +644,19 @@ export function CheckoutPage() {
   const platformFee = (quoteData.platformFeeCents ?? 0) / 100;
   const handlingFee = (quoteData.handlingFeeCents ?? 0) / 100;
   const couponLabel = quoteData.couponSnapshot?.code || appliedCoupon;
+  const couponFeeCategory = quoteData.couponSnapshot?.feeCategory || "product";
+  const productCouponCents = couponFeeCategory === "product" ? couponDiscountCents : 0;
+  const feeCouponCents = couponFeeCategory === "product" ? 0 : couponDiscountCents;
+  const couponFeeLabel =
+    couponFeeCategory === "delivery"
+      ? "delivery fee"
+      : couponFeeCategory === "platform"
+        ? "platform fee"
+        : couponFeeCategory === "handling"
+          ? "handling fee"
+          : couponFeeCategory === "small_cart"
+            ? "small cart fee"
+            : "";
 
   const applyCouponCode = async (code: string) => {
     const result = await couponsApi.validate(code, Number(quoteData.subtotal ?? cartData.subtotal));
@@ -1239,10 +1258,10 @@ export function CheckoutPage() {
               <dd className="text-yd-green">−{formatCadFromCents(discountOnMrpCents)}</dd>
             </div>
           ) : null}
-          {couponDiscountCents > 0 ? (
+          {productCouponCents > 0 ? (
             <div className="flex justify-between">
               <dt className="text-yd-green">Coupon discount{couponLabel ? ` (${couponLabel})` : ""}</dt>
-              <dd className="text-yd-green">−{formatCadFromCents(couponDiscountCents)}</dd>
+              <dd className="text-yd-green">−{formatCadFromCents(productCouponCents)}</dd>
             </div>
           ) : null}
           <div className="flex justify-between">
@@ -1251,11 +1270,35 @@ export function CheckoutPage() {
             </dt>
             <dd>{shipping <= 0 ? "Free" : formatCad(shipping)}</dd>
           </div>
+          {feeCouponCents > 0 && (couponFeeCategory === "delivery" || couponFeeCategory === "small_cart") ? (
+            <div className="flex justify-between">
+              <dt className="text-yd-green">
+                Coupon{couponLabel ? ` (${couponLabel})` : ""} on {couponFeeLabel}
+              </dt>
+              <dd className="text-yd-green">−{formatCadFromCents(feeCouponCents)}</dd>
+            </div>
+          ) : null}
           {platformFee > 0 ? (
             <div className="flex justify-between"><dt className="text-yd-muted">Platform fee</dt><dd>{formatCad(platformFee)}</dd></div>
           ) : null}
+          {feeCouponCents > 0 && couponFeeCategory === "platform" ? (
+            <div className="flex justify-between">
+              <dt className="text-yd-green">
+                Coupon{couponLabel ? ` (${couponLabel})` : ""} on {couponFeeLabel}
+              </dt>
+              <dd className="text-yd-green">−{formatCadFromCents(feeCouponCents)}</dd>
+            </div>
+          ) : null}
           {handlingFee > 0 ? (
             <div className="flex justify-between"><dt className="text-yd-muted">Handling</dt><dd>{formatCad(handlingFee)}</dd></div>
+          ) : null}
+          {feeCouponCents > 0 && couponFeeCategory === "handling" ? (
+            <div className="flex justify-between">
+              <dt className="text-yd-green">
+                Coupon{couponLabel ? ` (${couponLabel})` : ""} on {couponFeeLabel}
+              </dt>
+              <dd className="text-yd-green">−{formatCadFromCents(feeCouponCents)}</dd>
+            </div>
           ) : null}
           <div className="flex justify-between gap-3">
             <dt className="text-yd-muted">
@@ -1283,7 +1326,7 @@ export function CheckoutPage() {
             appliedCoupon={appliedCoupon}
             onApply={applyCouponCode}
             onRemove={removeCouponCode}
-            cartFingerprint={fingerprint}
+            cartFingerprint={`${fingerprint}:${resolvedAddressId}`}
             enabled={cartReady}
           />
         </div>

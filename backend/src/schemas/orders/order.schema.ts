@@ -53,6 +53,14 @@ export const markPaymentReceivedSchema = z.object({
   confirmOrder: z.boolean().optional().default(true),
 });
 
+export const sendOrderEmailSchema = z.object({
+  email: z.string().trim().email(),
+});
+
+export const paymentLinkSchema = z.object({
+  email: z.string().trim().email().optional(),
+});
+
 export const adminCreateOrderSchema = z.object({
   customerId: z.string().min(1),
   addressId: z.string().min(1).optional(),
@@ -78,17 +86,25 @@ export const adminCreateOrderSchema = z.object({
       }),
     )
     .min(1),
-  paymentMethod: z.enum(["manual", "interac", "cod"]),
+  paymentMethod: z.enum(["manual", "interac", "cod", "square"]),
   paymentStatus: z.enum(["pending", "paid"]).optional().default("pending"),
   deliverySpeed: z.enum(DELIVERY_SPEEDS).optional().default("standard"),
   notes: z.string().max(500).optional(),
   confirmOrder: z.boolean().optional().default(false),
+  paymentEmail: z.string().trim().email().optional(),
 }).superRefine((value, ctx) => {
   if (!value.addressId && !value.shippingAddress) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ["addressId"],
       message: "Provide addressId or shippingAddress",
+    });
+  }
+  if (value.paymentMethod === "square" && value.paymentStatus === "paid") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["paymentStatus"],
+      message: "Pay Using Card orders stay pending until the customer pays",
     });
   }
   for (const [index, item] of value.items.entries()) {

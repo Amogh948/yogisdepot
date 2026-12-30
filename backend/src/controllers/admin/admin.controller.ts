@@ -10,6 +10,7 @@ import { buildPagination, parsePagination } from "../../utils/pagination";
 import { retrieveUploadedFile, saveUploadedFiles } from "../../services/storage/storage.service";
 import { BadRequestError, ConflictError, NotFoundError } from "../../errors/AppError";
 import { ADDRESS_TYPES } from "../../config/constants";
+import { hashPassword } from "../../utils/password";
 import { z } from "zod";
 
 export const adminCustomerUpdateSchema = z.object({
@@ -37,6 +38,17 @@ export const adminCustomerUpdateSchema = z.object({
     .nullable(),
 });
 
+export const adminCustomerCreateSchema = z.object({
+  firstName: z.string().trim().min(1).max(60),
+  lastName: z.string().trim().min(1).max(60),
+  email: z.string().trim().email(),
+  password: z.string().min(8).max(72),
+  phone: z.string().trim().max(40).optional().or(z.literal("")),
+  isActive: z.boolean().optional(),
+  isEmailVerified: z.boolean().optional(),
+  defaultAddress: adminCustomerUpdateSchema.shape.defaultAddress,
+});
+
 export const adminAnalyticsController = {
   overview: asyncHandler(async (_req: Request, res: Response) => {
     const data = await analyticsService.adminOverview();
@@ -53,6 +65,46 @@ export const vendorAnalyticsController = {
 };
 
 export const adminCustomerController = {
+  create: asyncHandler(async (req: Request, res: Response) => {
+    const input = req.body as z.infer<typeof adminCustomerCreateSchema>;
+    const email = input.email.toLowerCase();
+    const existing = await User.findOne({ email });
+    if (existing) {
+      throw new ConflictError("An account with this email already exists");
+    }
+    const user = await User.create({
+      firstName: input.firstName,
+      lastName: input.lastName,
+      email,
+      phone: input.phone || undefined,
+      password: await hashPassword(input.password),
+      role: "customer",
+      isActive: input.isActive !== false,
+      isEmailVerified: Boolean(input.isEmailVerified),
+    });
+
+    if (input.defaultAddress) {
+      const defaultAddress = input.defaultAddress;
+      await Address.create({
+        customerId: user._id,
+        fullName: defaultAddress.fullName,
+        phone: defaultAddress.phone,
+        addressLine1: defaultAddress.addressLine1,
+        addressLine2: defaultAddress.addressLine2 || undefined,
+        city: defaultAddress.city,
+        state: defaultAddress.state,
+        postalCode: defaultAddress.postalCode,
+        country: defaultAddress.country || "Canada",
+        landmark: defaultAddress.landmark || undefined,
+        addressType: defaultAddress.addressType || "home",
+        isDefault: true,
+      });
+    }
+
+    const addresses = await Address.find({ customerId: user._id }).sort({ isDefault: -1, createdAt: -1 });
+    sendSuccess(res, { ...user.toJSON(), addresses }, "Customer created successfully", 201);
+  }),
+
   list: asyncHandler(async (req: Request, res: Response) => {
     const { page, limit, skip } = parsePagination(req.query);
     const search = typeof req.query.search === "string" ? req.query.search : undefined;

@@ -1,20 +1,40 @@
 import { Request, Response } from "express";
+import { BadRequestError } from "../../errors/AppError";
+import { Address } from "../../models/Address";
 import { couponService } from "../../services/coupons/coupon.service";
 import { checkoutPricingService } from "../../services/checkout/checkoutPricing.service";
 import { sendSuccess } from "../../utils/apiResponse";
 import { asyncHandler } from "../../utils/asyncHandler";
 
+async function defaultShippingDestination(userId: string) {
+  const address = await Address.findOne({ customerId: userId }).sort({ isDefault: -1, createdAt: -1 });
+  if (!address) return undefined;
+  return {
+    country: address.country,
+    state: address.state,
+    postalCode: address.postalCode,
+  };
+}
+
 export const couponController = {
   validate: asyncHandler(async (req: Request, res: Response) => {
-    const applied = await couponService.apply(req.body.code, req.user!.id, req.body.subtotal ?? 0);
+    const quote = await checkoutPricingService.quote({
+      userId: req.user!.id,
+      couponCode: req.body.code,
+      shippingDestination: await defaultShippingDestination(req.user!.id),
+    });
+    if (!quote.couponSnapshot) {
+      throw new BadRequestError(quote.couponError || "Invalid coupon code");
+    }
     sendSuccess(
       res,
       {
-        code: applied.coupon.couponCode,
-        discountType: applied.coupon.discountType,
-        discountValue: applied.coupon.discountValue,
-        amount: applied.amount,
-        amountCents: applied.amountCents,
+        code: quote.couponSnapshot.code,
+        discountType: quote.couponSnapshot.discountType,
+        discountValue: quote.couponSnapshot.discountValue,
+        amount: quote.couponSnapshot.amountCents / 100,
+        amountCents: quote.couponSnapshot.amountCents,
+        feeCategory: quote.couponSnapshot.feeCategory,
       },
       "Coupon applied",
     );
@@ -24,8 +44,14 @@ export const couponController = {
     const quote = await checkoutPricingService.quote({
       userId: req.user!.id,
       softCouponFailure: true,
+      shippingDestination: await defaultShippingDestination(req.user!.id),
     });
-    const offers = await couponService.listEligible(req.user!.id, quote.subtotalCents);
+    const offers = await couponService.listEligible(req.user!.id, quote.subtotalCents, {
+      deliveryFeeCents: quote.deliveryFeeCents,
+      platformFeeCents: quote.platformFeeCents,
+      handlingFeeCents: quote.handlingFeeCents,
+      smallCartFeeCents: quote.smallCartFeeCents,
+    });
     sendSuccess(res, offers, "Eligible coupons fetched");
   }),
 };

@@ -74,6 +74,7 @@ export interface CouponSnapshot {
   discountType: "percentage" | "fixed";
   discountValue: number;
   amountCents: number;
+  feeCategory?: string;
   /** Legacy */
   amount?: number;
 }
@@ -87,6 +88,7 @@ export interface OrderDocument extends Document {
   productDiscountCents: number;
   scratchDiscountCents: number;
   couponDiscountCents: number;
+  couponFeeCategory?: string;
   deliveryFeeCents: number;
   deliverySpeed: DeliverySpeed;
   platformFeeCents: number;
@@ -108,6 +110,9 @@ export interface OrderDocument extends Document {
   paymentStatus: PaymentStatus;
   paymentReference?: string;
   transactionId?: string;
+  paymentLinkTokenHash?: string;
+  paymentLinkExpiresAt?: Date;
+  paymentLinkSentTo?: string;
   /** Set when a confirmation email has been claimed, so webhook replays do not send twice. */
   confirmationEmailQueuedAt?: Date;
   /** Optional carrier tracking, included on the next status email when present. */
@@ -171,6 +176,7 @@ const orderSchema = new Schema<OrderDocument>(
     productDiscountCents: { type: Number, min: 0, default: 0 },
     scratchDiscountCents: { type: Number, min: 0, default: 0 },
     couponDiscountCents: { type: Number, min: 0, default: 0 },
+    couponFeeCategory: { type: String },
     deliveryFeeCents: { type: Number, min: 0, default: 0 },
     deliverySpeed: { type: String, enum: DELIVERY_SPEEDS, default: "standard" },
     platformFeeCents: { type: Number, min: 0, default: 0 },
@@ -200,6 +206,7 @@ const orderSchema = new Schema<OrderDocument>(
       discountValue: Number,
       amountCents: Number,
       amount: Number,
+      feeCategory: String,
     },
     scratchRewardId: { type: Schema.Types.ObjectId, ref: "UserScratchReward" },
     scratchRewardCode: { type: String },
@@ -218,6 +225,9 @@ const orderSchema = new Schema<OrderDocument>(
     paymentStatus: { type: String, enum: PAYMENT_STATUSES, default: "pending" },
     paymentReference: { type: String },
     transactionId: { type: String },
+    paymentLinkTokenHash: { type: String, select: false },
+    paymentLinkExpiresAt: { type: Date },
+    paymentLinkSentTo: { type: String },
     confirmationEmailQueuedAt: { type: Date },
     trackingNumber: { type: String, trim: true, maxlength: 80 },
     trackingUrl: { type: String, trim: true, maxlength: 500 },
@@ -241,6 +251,7 @@ orderSchema.index({ customerId: 1, createdAt: -1 });
 orderSchema.index({ orderStatus: 1, createdAt: -1 });
 orderSchema.index({ refundRequestStatus: 1, createdAt: -1 });
 orderSchema.index({ "items.vendorId": 1, createdAt: -1 });
+orderSchema.index({ paymentLinkTokenHash: 1 }, { sparse: true });
 
 orderSchema.set("toJSON", {
   transform: (_doc, ret) => {
@@ -260,6 +271,7 @@ orderSchema.set("toJSON", {
     }
     delete json._id;
     delete json.__v;
+    delete json.paymentLinkTokenHash;
     delete json.confirmationEmailQueuedAt;
     return json;
   },

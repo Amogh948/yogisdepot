@@ -55,8 +55,9 @@ export function AdminCreateOrderPage() {
   const [productSearch, setProductSearch] = useState("");
   const [customerId, setCustomerId] = useState("");
   const [addressId, setAddressId] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState<"manual" | "interac" | "cod">("manual");
+  const [paymentMethod, setPaymentMethod] = useState<"manual" | "interac" | "cod" | "square">("manual");
   const [paymentStatus, setPaymentStatus] = useState<"paid" | "pending">("paid");
+  const [paymentEmail, setPaymentEmail] = useState("");
   const [notes, setNotes] = useState("");
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [saving, setSaving] = useState(false);
@@ -158,8 +159,9 @@ export function AdminCreateOrderPage() {
             quantity: line.quantity,
           })),
         paymentMethod,
-        paymentStatus: paymentMethod === "manual" ? "paid" : paymentStatus,
-        confirmOrder: paymentMethod === "manual" || paymentStatus === "paid",
+        paymentStatus: paymentMethod === "manual" || paymentMethod === "square" ? (paymentMethod === "square" ? "pending" : "paid") : paymentStatus,
+        confirmOrder: paymentMethod !== "square" && (paymentMethod === "manual" || paymentStatus === "paid"),
+        paymentEmail: paymentMethod === "square" ? paymentEmail.trim() || selectedCustomer?.email : undefined,
         notes: notes.trim() || undefined,
       });
       toast("Order created");
@@ -359,16 +361,32 @@ export function AdminCreateOrderPage() {
           label="Payment method"
           value={paymentMethod}
           onChange={(event) => {
-            const next = event.target.value as "manual" | "interac" | "cod";
+            const next = event.target.value as "manual" | "interac" | "cod" | "square";
             setPaymentMethod(next);
             setPaymentStatus(next === "manual" ? "paid" : "pending");
+            if (next === "square" && selectedCustomer?.email) setPaymentEmail(selectedCustomer.email);
           }}
         >
           <option value="manual">Already paid (cash / phone / other)</option>
           <option value="interac">Interac e-Transfer (pending verification)</option>
           <option value="cod">Cash on delivery</option>
+          <option value="square">Pay Using Card</option>
         </Select>
-        {paymentMethod !== "manual" ? (
+        {paymentMethod === "square" ? (
+          <div className="space-y-1">
+            <Input
+              label="Payment link email"
+              type="email"
+              value={paymentEmail}
+              onChange={(event) => setPaymentEmail(event.target.value)}
+              placeholder={selectedCustomer?.email || "customer@example.com"}
+            />
+            <p className="text-xs text-yd-muted">
+              The customer will receive a secure card payment link. The order stays unpaid until they complete payment.
+            </p>
+          </div>
+        ) : null}
+        {paymentMethod !== "manual" && paymentMethod !== "square" ? (
           <Select
             label="Payment status"
             value={paymentStatus}

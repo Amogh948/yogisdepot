@@ -60,6 +60,10 @@ vi.mock("../../models/CouponRedemption", () => ({
   CouponRedemption: { countDocuments: vi.fn(async () => 0) },
 }));
 
+vi.mock("../../models/User", () => ({
+  User: { findOne: vi.fn() },
+}));
+
 import { Coupon } from "../../models/Coupon";
 import { couponService } from "./coupon.service";
 
@@ -70,6 +74,10 @@ describe("couponService.listEligible", () => {
         ({
           sort: vi.fn(async () => couponsFixture.filter((c) => c.couponCode !== "BIG")),
         }) as never,
+    );
+    vi.mocked(Coupon.findOne).mockImplementation(
+      (async ({ couponCode }: { couponCode: string }) =>
+        couponsFixture.find((c) => c.couponCode === couponCode) || null) as never,
     );
   });
 
@@ -92,5 +100,50 @@ describe("couponService.listEligible", () => {
     const rows = await couponService.listEligible("user1", 2000);
     expect(rows[0].isApplicable).toBe(false);
     expect(rows[0].reason).toMatch(/Add \$30\.00 more/i);
+  });
+
+  it("prices a delivery-fee coupon against the delivery fee", async () => {
+    vi.mocked(Coupon.find).mockImplementation(
+      () =>
+        ({
+          sort: vi.fn(async () => [
+            {
+              couponCode: "SHIP10",
+              discountType: "percentage" as const,
+              discountValue: 10,
+              minimumOrderValueCents: 0,
+              startDate: new Date("2020-01-01"),
+              endDate: new Date("2030-01-01"),
+              usedCount: 0,
+              perUserLimit: 5,
+              isActive: true,
+              _id: "c4",
+              feeCategory: "delivery",
+            },
+          ]),
+        }) as never,
+    );
+    vi.mocked(Coupon.findOne).mockImplementation(
+      (async ({ couponCode }: { couponCode: string }) =>
+        couponCode === "SHIP10"
+          ? {
+              couponCode: "SHIP10",
+              discountType: "percentage",
+              discountValue: 10,
+              minimumOrderValueCents: 0,
+              startDate: new Date("2020-01-01"),
+              endDate: new Date("2030-01-01"),
+              usedCount: 0,
+              perUserLimit: 5,
+              isActive: true,
+              _id: "c4",
+              feeCategory: "delivery",
+            }
+          : couponsFixture.find((c) => c.couponCode === couponCode) || null) as never,
+    );
+    const rows = await couponService.listEligible("user1", 389, { deliveryFeeCents: 999 });
+    expect(rows[0].discountAmountCents).toBe(100);
+    expect(rows[0].isApplicable).toBe(true);
+    expect(rows[0].description).toMatch(/delivery fee/i);
   });
 });

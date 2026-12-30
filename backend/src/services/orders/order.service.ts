@@ -27,7 +27,12 @@ import { PaymentService } from "../payments/payment.service";
 import { SquareProvider } from "../payments/square.provider";
 import { couponService } from "../coupons/coupon.service";
 import { notificationService } from "../notifications/notification.service";
-import { queueOrderConfirmationEmail, queueOrderStatusEmail } from "../email/orderEmail.service";
+import { queueOrderConfirmationEmail, queueOrderStatusEmail, sendPaymentLinkEmail } from "../email/orderEmail.service";
+import {
+  createPaymentLinkToken,
+  hashPaymentLinkToken,
+  paymentLinkExpiresAt,
+} from "../../utils/paymentLink";
 import { cartService } from "../cart/cart.service";
 import { checkoutPricingService } from "../checkout/checkoutPricing.service";
 import { skuOfferService } from "../catalog/skuOffer.service";
@@ -122,7 +127,10 @@ export const orderService = {
     }
   },
 
-  async reconcileSquarePayment(order: OrderDocument): Promise<OrderDocument | null> {
+  async reconcileSquarePayment(
+    order: OrderDocument,
+    options?: { clearCart?: boolean },
+  ): Promise<OrderDocument | null> {
     if (order.paymentMethod !== "square" || order.paymentStatus === "paid") {
       return order.paymentStatus === "paid" ? order : null;
     }
@@ -141,7 +149,9 @@ export const orderService = {
             return item;
           });
         }
-        return this.markOrderPaid(order, live.id, String(order.customerId));
+        return this.markOrderPaid(order, live.id, String(order.customerId), {
+          clearCart: options?.clearCart,
+        });
       }
     }
     return null;
@@ -153,6 +163,7 @@ export const orderService = {
       paymentMethod: "square",
       paymentStatus: { $in: ["pending", "failed"] },
       orderStatus: "pending",
+      $or: [{ paymentLinkTokenHash: { $exists: false } }, { paymentLinkTokenHash: null }, { paymentLinkTokenHash: "" }],
     });
     for (const order of pending) {
       // Never abandon an order Square already collected payment for.
@@ -256,6 +267,7 @@ export const orderService = {
             productDiscountCents: quote.productDiscountCents,
             scratchDiscountCents: quote.scratchDiscountCents,
             couponDiscountCents: quote.couponDiscountCents,
+            couponFeeCategory: quote.couponSnapshot?.feeCategory,
             deliveryFeeCents: quote.deliveryFeeCents,
             deliverySpeed: quote.deliverySpeed,
             platformFeeCents: quote.platformFeeCents,
@@ -275,6 +287,7 @@ export const orderService = {
                   discountValue: quote.couponSnapshot.discountValue,
                   amountCents: quote.couponSnapshot.amountCents,
                   amount: quote.couponSnapshot.amountCents / 100,
+                  feeCategory: quote.couponSnapshot.feeCategory,
                 }
               : undefined,
             scratchRewardId: quote.scratchRewardId,
@@ -431,6 +444,7 @@ export const orderService = {
     deliverySpeed?: "standard" | "superfast";
     notes?: string;
     confirmOrder?: boolean;
+    paymentEmail?: string;
   }) {
     const customer = await User.findOne({ _id: input.customerId, role: "customer" });
     if (!customer) throw new NotFoundError("Customer not found");
@@ -477,11 +491,31 @@ export const orderService = {
 
     const orderNumber = await nextOrderNumber();
     const paymentMethod = input.paymentMethod as OrderPaymentMethod;
-    const wantPaid = input.paymentStatus === "paid" || input.paymentMethod === "manual";
+    const isCardLink = input.paymentMethod === "square";
+    if (isCardLink) {
+      const config = await PaymentService.publicConfig();
+      if (!config.squareEnabled) {
+        throw new BadRequestError("Card payments are not configured");
+      }
+    }
+    const wantPaid = !isCardLink && (input.paymentStatus === "paid" || input.paymentMethod === "manual");
     const paymentStatus = wantPaid ? "paid" : "pending";
     const orderStatus: OrderStatus =
       wantPaid && input.confirmOrder !== false ? "confirmed" : "pending";
-    const paymentReference = `${paymentMethod}_${orderNumber}_${Date.now()}`;
+    let paymentReference = `${paymentMethod}_${orderNumber}_${Date.now()}`;
+    if (isCardLink) {
+      const payment = await PaymentService.createPayment({
+        orderNumber,
+        amount: quote.totalCents / 100,
+        amountCents: quote.totalCents,
+        method: "square",
+        customerId: input.customerId,
+      });
+      paymentReference = payment.reference;
+    }
+    const paymentLink = isCardLink ? createPaymentLinkToken() : null;
+    const linkExpiresAt = paymentLink ? paymentLinkExpiresAt() : undefined;
+    const paymentEmail = (input.paymentEmail || customer.email || "").trim().toLowerCase();
 
     const items = quote.lines.map((line) => ({
       skuId: line.skuId || undefined,
@@ -517,6 +551,7 @@ export const orderService = {
       productDiscountCents: quote.productDiscountCents,
       scratchDiscountCents: quote.scratchDiscountCents,
       couponDiscountCents: quote.couponDiscountCents,
+      couponFeeCategory: quote.couponSnapshot?.feeCategory,
       deliveryFeeCents: quote.deliveryFeeCents,
       deliverySpeed: quote.deliverySpeed,
       platformFeeCents: quote.platformFeeCents,
@@ -534,6 +569,9 @@ export const orderService = {
       paymentStatus,
       paymentReference,
       transactionId: paymentReference,
+      paymentLinkTokenHash: paymentLink?.hash,
+      paymentLinkExpiresAt: linkExpiresAt,
+      paymentLinkSentTo: isCardLink ? paymentEmail : undefined,
       orderStatus,
       notes: noteParts.join(" "),
     });
@@ -565,6 +603,21 @@ export const orderService = {
     if (paymentStatus === "paid" || created.paymentMethod === "interac") {
       queueOrderConfirmationEmail(String(created._id));
     }
+    if (isCardLink && paymentLink && paymentEmail) {
+      try {
+        await sendPaymentLinkEmail({
+          orderId: String(created._id),
+          token: paymentLink.token,
+          email: paymentEmail,
+          expiresAt: linkExpiresAt!,
+        });
+      } catch (error) {
+        logger.warn("Could not send card payment link email", {
+          orderId: String(created._id),
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
     await notificationService.notify({
       userId: input.customerId,
@@ -583,6 +636,104 @@ export const orderService = {
     payload: { sourceId: string; verificationToken?: string },
   ) {
     const order = await this.getForCustomer(userId, orderId);
+    return this.settleSquarePayment(order, payload, { userId, clearCart: true });
+  },
+
+  async getPaymentLink(token: string) {
+    const order = await this.findOrderByPaymentLink(token);
+    const config = await PaymentService.publicConfig();
+    return {
+      orderNumber: order.orderNumber,
+      paymentStatus: order.paymentStatus,
+      orderStatus: order.orderStatus,
+      totalCents: order.totalCents ?? Math.round((order.total || 0) * 100),
+      currency: order.currency || CAD_CURRENCY,
+      expiresAt: order.paymentLinkExpiresAt,
+      items: (order.items || []).map((item) => ({
+        productName: item.productName,
+        variantName: item.variantName,
+        quantity: item.quantity,
+        totalPrice: item.totalPrice,
+        parentProductId: item.parentProductId,
+      })),
+      shippingAddress: order.shippingAddress,
+      square: {
+        applicationId: config.squareApplicationId,
+        locationId: config.squareLocationId,
+        environment: config.squareEnvironment,
+        enabled: config.squareEnabled,
+      },
+    };
+  },
+
+  async confirmPaymentLink(
+    token: string,
+    payload: { sourceId: string; verificationToken?: string },
+  ) {
+    const order = await this.findOrderByPaymentLink(token);
+    return this.settleSquarePayment(order, payload, {
+      userId: String(order.customerId),
+      clearCart: false,
+    });
+  },
+
+  async findOrderByPaymentLink(token: string) {
+    const trimmed = String(token || "").trim();
+    if (!trimmed) throw new BadRequestError("Payment link is invalid");
+    const hash = hashPaymentLinkToken(trimmed);
+    const order = await Order.findOne({ paymentLinkTokenHash: hash }).select("+paymentLinkTokenHash");
+    if (!order) throw new NotFoundError("Payment link is invalid or has expired");
+    if (order.orderStatus === "cancelled") {
+      throw new BadRequestError("This order is cancelled");
+    }
+    if (order.paymentStatus !== "paid") {
+      if (!order.paymentLinkExpiresAt || order.paymentLinkExpiresAt.getTime() < Date.now()) {
+        throw new BadRequestError("This payment link has expired");
+      }
+    }
+    return order;
+  },
+
+  async issuePaymentLink(orderId: string, email?: string) {
+    const order = await Order.findById(orderId);
+    if (!order) throw new NotFoundError("Order not found");
+    if (order.paymentMethod !== "square") {
+      throw new BadRequestError("This order is not a card payment order");
+    }
+    if (order.paymentStatus === "paid") {
+      throw new BadRequestError("This order is already paid");
+    }
+    if (order.orderStatus === "cancelled") {
+      throw new BadRequestError("This order is cancelled");
+    }
+    const customer = await User.findById(order.customerId).select("email");
+    const to = (email || order.paymentLinkSentTo || customer?.email || "").trim().toLowerCase();
+    if (!to.includes("@")) throw new BadRequestError("Enter a valid email address");
+    const paymentLink = createPaymentLinkToken();
+    const expiresAt = paymentLinkExpiresAt();
+    const sent = await sendPaymentLinkEmail({
+      orderId: String(order._id),
+      token: paymentLink.token,
+      email: to,
+      expiresAt,
+    });
+    if (sent.result === "skipped") {
+      return { order, email: sent };
+    }
+    order.paymentLinkTokenHash = paymentLink.hash;
+    order.paymentLinkExpiresAt = expiresAt;
+    order.paymentLinkSentTo = to;
+    await order.save();
+    return { order, email: sent };
+  },
+
+  async settleSquarePayment(
+    order: OrderDocument,
+    payload: { sourceId: string; verificationToken?: string },
+    options: { userId?: string; clearCart?: boolean } = {},
+  ) {
+    const userId = options.userId;
+    const clearCart = options.clearCart !== false;
     if (order.paymentMethod !== "square") {
       throw new BadRequestError("This order is not awaiting a Square payment");
     }
@@ -590,7 +741,7 @@ export const orderService = {
       throw new BadRequestError("This order is cancelled");
     }
     if (order.paymentStatus === "paid") {
-      await Cart.findOneAndUpdate({ userId }, { items: [] });
+      if (clearCart && userId) await Cart.findOneAndUpdate({ userId }, { items: [] });
       return order;
     }
     if (!order.paymentReference) {
@@ -606,7 +757,7 @@ export const orderService = {
       if (live) {
         const status = String(live.status || "").toUpperCase();
         if (status === "COMPLETED" || status === "APPROVED") {
-          return this.markOrderPaid(order, live.id, userId);
+          return this.markOrderPaid(order, live.id, userId, { clearCart });
         }
         if (status === "FAILED" || status === "CANCELED" || status === "CANCELLED") {
           order.paymentStatus = "failed";
@@ -635,7 +786,7 @@ export const orderService = {
       if (verified.reference) {
         order.transactionId = verified.reference;
         await order.save();
-        const recovered = await this.reconcileSquarePayment(order);
+        const recovered = await this.reconcileSquarePayment(order, { clearCart });
         if (recovered?.paymentStatus === "paid") return recovered;
       }
       // Keep pending so webhook / admin sync can still mark paid; only hard-fail clear declines.
@@ -649,7 +800,7 @@ export const orderService = {
             throw new BadRequestError("Payment verification failed");
           }
           if (status === "COMPLETED" || status === "APPROVED") {
-            return this.markOrderPaid(order, live.id, userId);
+            return this.markOrderPaid(order, live.id, userId, { clearCart });
           }
         }
       }
@@ -664,15 +815,21 @@ export const orderService = {
       }
       order.paymentStatus = "pending";
       await order.save();
-      await Cart.findOneAndUpdate({ userId }, { items: [] });
+      if (clearCart && userId) await Cart.findOneAndUpdate({ userId }, { items: [] });
       return order;
     }
-    return this.markOrderPaid(order, verified.reference, userId);
+    return this.markOrderPaid(order, verified.reference, userId, { clearCart });
   },
 
-  async markOrderPaid(order: OrderDocument, squarePaymentId: string, userId?: string) {
+  async markOrderPaid(
+    order: OrderDocument,
+    squarePaymentId: string,
+    userId?: string,
+    options?: { clearCart?: boolean },
+  ) {
+    const clearCart = options?.clearCart !== false;
     if (order.paymentStatus === "paid") {
-      if (userId) await Cart.findOneAndUpdate({ userId }, { items: [] });
+      if (clearCart && userId) await Cart.findOneAndUpdate({ userId }, { items: [] });
       return order;
     }
     order.paymentStatus = "paid";
@@ -682,7 +839,7 @@ export const orderService = {
     await order.save();
     await inventoryReservationService.markSold(String(order._id));
     const customerId = userId || String(order.customerId);
-    await Cart.findOneAndUpdate({ userId: customerId }, { items: [] });
+    if (clearCart) await Cart.findOneAndUpdate({ userId: customerId }, { items: [] });
     queueOrderConfirmationEmail(String(order._id));
     return order;
   },

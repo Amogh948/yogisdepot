@@ -2,6 +2,7 @@ import { Router } from "express";
 import {
   adminAnalyticsController,
   adminCustomerController,
+  adminCustomerCreateSchema,
   adminCustomerUpdateSchema,
   adminSettingsController,
   settingsUpdateSchema,
@@ -46,6 +47,8 @@ import {
   adminRefundDecisionSchema,
   markPaymentReceivedSchema,
   orderStatusSchema,
+  paymentLinkSchema,
+  sendOrderEmailSchema,
 } from "../schemas/orders/order.schema";
 import { couponSchema, couponUpdateSchema } from "../schemas/coupons/coupon.schema";
 import { reviewModerationSchema } from "../schemas/reviews/review.schema";
@@ -64,6 +67,7 @@ router.get("/settings", adminSettingsController.get);
 router.patch("/settings", validate(settingsUpdateSchema), adminSettingsController.update);
 
 router.get("/customers", adminCustomerController.list);
+router.post("/customers", validate(adminCustomerCreateSchema), adminCustomerController.create);
 router.get("/customers/:id", adminCustomerController.get);
 router.put("/customers/:id", validate(adminCustomerUpdateSchema), adminCustomerController.update);
 router.patch(
@@ -141,6 +145,8 @@ router.post(
   validate(markPaymentReceivedSchema),
   adminOrderController.markPaymentReceived,
 );
+router.post("/orders/:id/email", validate(sendOrderEmailSchema), adminOrderController.sendEmail);
+router.post("/orders/:id/payment-link", validate(paymentLinkSchema), adminOrderController.sendPaymentLink);
 
 router.get("/coupons", adminCouponController.list);
 router.post("/coupons", validate(couponSchema), adminCouponController.create);

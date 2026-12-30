@@ -2166,6 +2166,10 @@ export function AdminOrderDetailPage() {
   const queryClient = useQueryClient();
   const toast = useToastStore((s) => s.push);
   const query = useQuery({ queryKey: ["admin-order", id], queryFn: () => adminApi.order(id), enabled: Boolean(id) });
+  const [detailsEmail, setDetailsEmail] = useState("");
+  const [paymentLinkEmail, setPaymentLinkEmail] = useState("");
+  const [sendingEmail, setSendingEmail] = useState(false);
+  const [sendingLink, setSendingLink] = useState(false);
   const order = query.data?.data;
   if (query.isLoading) return <Skeleton className="h-40" />;
   if (!order) {
@@ -2329,6 +2333,68 @@ export function AdminOrderDetailPage() {
             </div>
           ))}
       </section>
+      <section className="space-y-3 rounded-2xl bg-white p-4 shadow-soft">
+        <h2 className="font-display text-lg">Send order details</h2>
+        <p className="text-sm text-yd-muted">Email the items, bill breakdown, and current order status to any address.</p>
+        <Input
+          label="Email address"
+          type="email"
+          value={detailsEmail}
+          onChange={(event) => setDetailsEmail(event.target.value)}
+        />
+        <Button
+          type="button"
+          loading={sendingEmail}
+          onClick={async () => {
+            if (!detailsEmail.trim()) {
+              toast("Enter an email address", "error");
+              return;
+            }
+            setSendingEmail(true);
+            try {
+              await adminApi.sendOrderEmail(entityId(order), detailsEmail.trim());
+              toast("Order details sent");
+            } catch (error) {
+              toast(error instanceof ApiError ? error.message : "Could not send order details", "error");
+            } finally {
+              setSendingEmail(false);
+            }
+          }}
+        >
+          Send order details
+        </Button>
+      </section>
+      {order.paymentMethod === "square" && order.paymentStatus !== "paid" && order.paymentStatus !== "refunded" ? (
+        <section className="space-y-3 rounded-2xl bg-white p-4 shadow-soft">
+          <h2 className="font-display text-lg">Card payment link</h2>
+          <p className="text-sm text-yd-muted">Resend a new secure, time-limited payment link. Older links stop working.</p>
+          <Input
+            label="Email address"
+            type="email"
+            value={paymentLinkEmail}
+            onChange={(event) => setPaymentLinkEmail(event.target.value)}
+            placeholder="Customer email"
+          />
+          <Button
+            type="button"
+            loading={sendingLink}
+            onClick={async () => {
+              setSendingLink(true);
+              try {
+                const result = await adminApi.sendPaymentLink(entityId(order), paymentLinkEmail.trim() || undefined);
+                toast(`Payment link sent to ${result.data.sentTo}`);
+                await refreshOrder();
+              } catch (error) {
+                toast(error instanceof ApiError ? error.message : "Could not send payment link", "error");
+              } finally {
+                setSendingLink(false);
+              }
+            }}
+          >
+            Send payment link
+          </Button>
+        </section>
+      ) : null}
       {address ? (
         <section className="rounded-2xl bg-white p-4 shadow-soft text-sm">
           <h2 className="mb-2 font-display text-lg">Shipping</h2>
@@ -2364,7 +2430,14 @@ export function AdminCustomersPage() {
 
   return (
     <div>
-      <PageHeader title="Customers" />
+      <PageHeader
+        title="Customers"
+        action={
+          <Link to="/admin/customers/new" className="text-sm font-semibold text-yd-green">
+            Add customer
+          </Link>
+        }
+      />
       {query.isLoading ? <Skeleton className="h-32" /> : null}
       {!query.isLoading && !(query.data?.items || []).length ? (
         <EmptyState title="No customers" body="Registered customers will appear here." />
@@ -2437,17 +2510,19 @@ const emptyCustomerForm: CustomerFormState = {
 
 export function AdminCustomerFormPage() {
   const { id } = useParams();
+  const isNew = !id || id === "new";
   const navigate = useNavigate();
   const goBack = useAdminBack("/admin/customers");
   const toast = useToastStore((s) => s.push);
   const queryClient = useQueryClient();
   const [saving, setSaving] = useState(false);
+  const [password, setPassword] = useState("");
   const [form, setForm] = useState<CustomerFormState>(emptyCustomerForm);
 
   const existing = useQuery({
     queryKey: ["admin-customer", id],
     queryFn: () => adminApi.customer(id!),
-    enabled: Boolean(id),
+    enabled: Boolean(id) && !isNew,
   });
 
   useEffect(() => {
@@ -2481,42 +2556,60 @@ export function AdminCustomerFormPage() {
   };
 
   const save = async () => {
-    if (!id) return;
     if (!form.firstName.trim() || !form.lastName.trim() || !form.email.trim()) {
       toast("First name, last name, and email are required", "error");
+      return;
+    }
+    if (isNew && password.trim().length < 8) {
+      toast("Password must be at least 8 characters", "error");
       return;
     }
     setSaving(true);
     try {
       const hasAddress = Boolean(form.addressLine1.trim() && form.city.trim() && form.postalCode.trim());
-      await adminApi.updateCustomer(id, {
-        firstName: form.firstName.trim(),
-        lastName: form.lastName.trim(),
-        email: form.email.trim(),
-        phone: form.phone.trim(),
-        isActive: form.isActive,
-        isEmailVerified: form.isEmailVerified,
-        ...(hasAddress
-          ? {
-              defaultAddress: {
-                ...(form.addressId ? { id: form.addressId } : {}),
-                fullName: form.fullName.trim() || `${form.firstName} ${form.lastName}`.trim(),
-                phone: form.addressPhone.trim() || form.phone.trim() || "0000000000",
-                addressLine1: form.addressLine1.trim(),
-                addressLine2: form.addressLine2.trim() || undefined,
-                city: form.city.trim(),
-                state: form.state.trim() || "ON",
-                postalCode: form.postalCode.trim(),
-                country: form.country.trim() || "Canada",
-                landmark: form.landmark.trim() || undefined,
-                addressType: form.addressType,
-              },
-            }
-          : {}),
-      });
-      toast("Customer saved");
+      const addressPayload = hasAddress
+        ? {
+            defaultAddress: {
+              ...(form.addressId ? { id: form.addressId } : {}),
+              fullName: form.fullName.trim() || `${form.firstName} ${form.lastName}`.trim(),
+              phone: form.addressPhone.trim() || form.phone.trim() || "0000000000",
+              addressLine1: form.addressLine1.trim(),
+              addressLine2: form.addressLine2.trim() || undefined,
+              city: form.city.trim(),
+              state: form.state.trim() || "ON",
+              postalCode: form.postalCode.trim(),
+              country: form.country.trim() || "Canada",
+              landmark: form.landmark.trim() || undefined,
+              addressType: form.addressType,
+            },
+          }
+        : {};
+      if (isNew) {
+        await adminApi.createCustomer({
+          firstName: form.firstName.trim(),
+          lastName: form.lastName.trim(),
+          email: form.email.trim(),
+          password: password.trim(),
+          phone: form.phone.trim(),
+          isActive: form.isActive,
+          isEmailVerified: form.isEmailVerified,
+          ...addressPayload,
+        });
+        toast("Customer created");
+      } else {
+        await adminApi.updateCustomer(id!, {
+          firstName: form.firstName.trim(),
+          lastName: form.lastName.trim(),
+          email: form.email.trim(),
+          phone: form.phone.trim(),
+          isActive: form.isActive,
+          isEmailVerified: form.isEmailVerified,
+          ...addressPayload,
+        });
+        toast("Customer saved");
+        await queryClient.invalidateQueries({ queryKey: ["admin-customer", id] });
+      }
       await queryClient.invalidateQueries({ queryKey: ["admin-customers"] });
-      await queryClient.invalidateQueries({ queryKey: ["admin-customer", id] });
       navigate("/admin/customers");
     } catch (error) {
       toast(error instanceof ApiError ? error.message : "Could not save customer", "error");
@@ -2525,8 +2618,8 @@ export function AdminCustomerFormPage() {
     }
   };
 
-  if (existing.isLoading) return <Skeleton className="h-48" />;
-  if (existing.isError || !existing.data?.data) {
+  if (!isNew && existing.isLoading) return <Skeleton className="h-48" />;
+  if (!isNew && (existing.isError || !existing.data?.data)) {
     return (
       <div>
         <PageHeader title="Customer" />
@@ -2541,7 +2634,7 @@ export function AdminCustomerFormPage() {
   return (
     <div className="w-full space-y-4">
       <PageHeader
-        title="Edit customer"
+        title={isNew ? "Add customer" : "Edit customer"}
         action={
           <Button variant="outline" onClick={goBack}>
             Back
@@ -2555,6 +2648,15 @@ export function AdminCustomerFormPage() {
           <Input label="Last name" value={form.lastName} onChange={(e) => setField("lastName", e.target.value)} required />
         </div>
         <Input label="Email" type="email" value={form.email} onChange={(e) => setField("email", e.target.value)} required />
+        {isNew ? (
+          <Input
+            label="Password"
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+          />
+        ) : null}
         <Input label="Phone" value={form.phone} onChange={(e) => setField("phone", e.target.value)} />
         <div className="grid gap-3 sm:grid-cols-2">
           <Select
@@ -2605,7 +2707,7 @@ export function AdminCustomerFormPage() {
 
       <div className="flex gap-2">
         <Button onClick={save} disabled={saving}>
-          {saving ? "Saving…" : "Save changes"}
+          {saving ? "Saving…" : isNew ? "Create customer" : "Save changes"}
         </Button>
         <Button variant="outline" onClick={goBack}>
           Cancel
@@ -2679,6 +2781,8 @@ export function AdminCouponsPage() {
                     ? ` · min ${formatCadFromCents(coupon.minimumOrderValueCents ?? Math.round((coupon.minimumOrderValue || 0) * 100))}`
                     : ""}
                   {coupon.usageLimit ? ` · used ${coupon.usedCount}/${coupon.usageLimit}` : ` · used ${coupon.usedCount}`}
+                  {coupon.assignedCustomerEmail ? ` · ${coupon.assignedCustomerEmail}` : ""}
+                  {coupon.feeCategory && coupon.feeCategory !== "product" ? ` · ${coupon.feeCategory.replace(/_/g, " ")}` : ""}
                 </p>
                 <p className="text-xs text-yd-muted">
                   {new Date(coupon.startDate).toLocaleString()} → {new Date(coupon.endDate).toLocaleString()}
@@ -2737,6 +2841,8 @@ type CouponFormState = {
   usageLimit: string;
   perUserLimit: string;
   isActive: boolean;
+  customerEmail: string;
+  feeCategory: "product" | "delivery" | "platform" | "handling" | "small_cart";
 };
 
 const emptyCouponForm = (): CouponFormState => ({
@@ -2750,6 +2856,8 @@ const emptyCouponForm = (): CouponFormState => ({
   usageLimit: "",
   perUserLimit: "1",
   isActive: true,
+  customerEmail: "",
+  feeCategory: "product",
 });
 
 export function AdminCouponFormPage() {
@@ -2790,6 +2898,8 @@ export function AdminCouponFormPage() {
       usageLimit: coupon.usageLimit != null ? String(coupon.usageLimit) : "",
       perUserLimit: String(coupon.perUserLimit ?? 1),
       isActive: coupon.isActive !== false,
+      customerEmail: coupon.assignedCustomerEmail || "",
+      feeCategory: coupon.feeCategory || "product",
     });
   }, [coupons.data, id, isNew]);
 
@@ -2809,6 +2919,8 @@ export function AdminCouponFormPage() {
         endDate: form.endDate,
         perUserLimit: Math.max(1, Number(form.perUserLimit) || 1),
         isActive: form.isActive,
+        customerEmail: form.customerEmail.trim(),
+        feeCategory: form.feeCategory,
       };
       if (maxDiscountDollars != null && Number.isFinite(maxDiscountDollars)) {
         payload.maximumDiscount = maxDiscountDollars;
@@ -2894,13 +3006,36 @@ export function AdminCouponFormPage() {
             required
           />
           <Input
-            label="Ends"
+            label="Expires"
             type="datetime-local"
             value={form.endDate}
             onChange={(e) => setForm((p) => ({ ...p, endDate: e.target.value }))}
             required
           />
         </div>
+        <Input
+          label="Customer email (optional)"
+          type="email"
+          value={form.customerEmail}
+          onChange={(e) => setForm((p) => ({ ...p, customerEmail: e.target.value }))}
+          placeholder="Leave blank for a store-wide coupon"
+        />
+        <Select
+          label="Apply discount to"
+          value={form.feeCategory}
+          onChange={(e) =>
+            setForm((p) => ({
+              ...p,
+              feeCategory: e.target.value as CouponFormState["feeCategory"],
+            }))
+          }
+        >
+          <option value="product">Product cost</option>
+          <option value="delivery">Delivery fee</option>
+          <option value="platform">Platform fee</option>
+          <option value="handling">Handling fee</option>
+          <option value="small_cart">Small cart fee</option>
+        </Select>
         <div className="grid gap-3 sm:grid-cols-2">
           <Input
             label="Usage limit (optional)"

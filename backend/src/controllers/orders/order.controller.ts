@@ -1,9 +1,11 @@
 import { Request, Response } from "express";
 import { orderExportService } from "../../services/orders/orderExport.service";
 import { orderService } from "../../services/orders/order.service";
+import { sendOrderDetailsToEmail } from "../../services/email/orderEmail.service";
 import { sendSuccess } from "../../utils/apiResponse";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { assertVendorId } from "../vendor/vendor.controller";
+import { BadRequestError } from "../../errors/AppError";
 
 export const customerOrderController = {
   quote: asyncHandler(async (req: Request, res: Response) => {
@@ -122,5 +124,37 @@ export const adminOrderController = {
   markPaymentReceived: asyncHandler(async (req: Request, res: Response) => {
     const order = await orderService.markPaymentReceived(req.params.id, req.body);
     sendSuccess(res, order, "Payment marked as received");
+  }),
+
+  sendEmail: asyncHandler(async (req: Request, res: Response) => {
+    const result = await sendOrderDetailsToEmail(req.params.id, req.body.email);
+    if (result.result === "skipped") {
+      throw new BadRequestError("Email is not configured on the server, so the message was not sent");
+    }
+    sendSuccess(res, result, "Order details sent");
+  }),
+
+  sendPaymentLink: asyncHandler(async (req: Request, res: Response) => {
+    const result = await orderService.issuePaymentLink(req.params.id, req.body?.email);
+    if (result.email.result === "skipped") {
+      throw new BadRequestError("Email is not configured on the server, so the payment link was not sent");
+    }
+    sendSuccess(res, { sentTo: result.email.to, expiresAt: result.order.paymentLinkExpiresAt }, "Payment link sent");
+  }),
+};
+
+export const paymentLinkController = {
+  get: asyncHandler(async (req: Request, res: Response) => {
+    const data = await orderService.getPaymentLink(req.params.token);
+    sendSuccess(res, data, "Payment link loaded");
+  }),
+
+  verify: asyncHandler(async (req: Request, res: Response) => {
+    const order = await orderService.confirmPaymentLink(req.params.token, req.body);
+    sendSuccess(res, {
+      orderNumber: order.orderNumber,
+      paymentStatus: order.paymentStatus,
+      orderStatus: order.orderStatus,
+    }, "Payment verified successfully");
   }),
 };

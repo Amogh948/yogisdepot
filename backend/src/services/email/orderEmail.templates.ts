@@ -28,6 +28,7 @@ export type EmailBillInput = {
   productDiscountCents?: number;
   couponDiscountCents?: number;
   couponCode?: string;
+  couponFeeCategory?: string;
   scratchDiscountCents?: number;
   scratchRewardCode?: string;
   platformFeeCents: number;
@@ -163,16 +164,30 @@ export function confirmationBillRows(bill: EmailBillInput): BillRow[] {
   const coupon = Math.max(0, bill.couponDiscountCents || 0);
   const scratch = Math.max(0, bill.scratchDiscountCents || 0);
   const handling = Math.max(0, bill.handlingFeeCents || 0);
-  const merchandise = bill.subtotalCents - coupon - scratch;
+  const feeCoupon =
+    coupon > 0 && bill.couponFeeCategory && bill.couponFeeCategory !== "product" ? coupon : 0;
+  const productCoupon = feeCoupon ? 0 : coupon;
+  const merchandise = bill.subtotalCents - productCoupon - scratch;
   const accounted =
-    merchandise + bill.platformFeeCents + handling + bill.deliveryFeeCents + bill.taxCents;
+    merchandise + bill.platformFeeCents + handling + bill.deliveryFeeCents + bill.taxCents - feeCoupon;
   const smallCart = bill.totalCents - accounted;
   const deliveryLabel =
     bill.deliverySpeed === "superfast" ? "Delivery fee (superfast)" : "Delivery fee";
   const rows: BillRow[] = [{ label: "Product subtotal", cents: bill.subtotalCents }];
   if (coupon > 0) {
+    const feeLabel =
+      bill.couponFeeCategory === "delivery"
+        ? "delivery fee"
+        : bill.couponFeeCategory === "platform"
+          ? "platform fee"
+          : bill.couponFeeCategory === "handling"
+            ? "handling fee"
+            : bill.couponFeeCategory === "small_cart"
+              ? "small cart fee"
+              : "";
+    const couponName = bill.couponCode ? `Coupon (${bill.couponCode})` : "Coupon";
     rows.push({
-      label: bill.couponCode ? `Coupon (${bill.couponCode})` : "Coupon",
+      label: feeLabel ? `${couponName} on ${feeLabel}` : couponName,
       cents: -coupon,
       tone: "discount",
     });
@@ -482,5 +497,177 @@ export function buildOrderStatusEmail(input: OrderStatusContent): {
   ]
     .filter((line) => line !== undefined)
     .join("\n");
+  return { subject, html, text };
+}
+
+export type OrderDetailsEmailContent = {
+  orderNumber: string;
+  customerName?: string;
+  items: EmailLineItem[];
+  bill: EmailBillInput;
+  address: EmailAddress;
+  paymentMethod: string;
+  paymentStatus: string;
+  orderStatus: string;
+  orderUrl?: string;
+};
+
+function itemRowsHtml(items: EmailLineItem[]): string {
+  return items
+    .map((item) => {
+      const variant = item.variant ? ` · ${esc(item.variant)}` : "";
+      const indent = item.parentProductId ? "padding-left:16px;" : "";
+      const included = item.parentProductId
+        ? `<br /><span style="color:#6F6A63;font-size:12px;">Included with kit</span>`
+        : "";
+      const unit =
+        item.unitPriceCents != null && Number.isFinite(item.unitPriceCents)
+          ? ` · ${esc(formatCadCents(item.unitPriceCents))} each`
+          : "";
+      return `<tr>
+        <td style="padding:10px 0;border-bottom:1px solid #E7DED2;${indent}">${esc(item.name)}${variant}${included}<br /><span style="color:#6F6A63;">Qty ${esc(item.quantity)}${unit}</span></td>
+        <td style="padding:10px 0;border-bottom:1px solid #E7DED2;text-align:right;white-space:nowrap;">${esc(formatCadCents(item.totalCents))}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function billRowsHtml(rows: BillRow[]): string {
+  return rows
+    .map((row) => {
+      const color = row.tone === "discount" ? "#287A43" : "#171717";
+      const weight = row.tone === "total" ? "bold" : "normal";
+      const size = row.tone === "muted" ? "13px" : "15px";
+      const pad = row.tone === "muted" ? "2px 0 2px 12px" : "6px 0";
+      const border = row.tone === "total" ? "border-top:1px solid #E7DED2;" : "";
+      return `<tr>
+        <td style="padding:${pad};${border}color:${color};font-weight:${weight};font-size:${size};">${esc(row.label)}</td>
+        <td style="padding:${pad};${border}color:${color};font-weight:${weight};font-size:${size};text-align:right;white-space:nowrap;">${esc(moneyText(row.cents, row.tone))}</td>
+      </tr>`;
+    })
+    .join("");
+}
+
+function itemLinesText(items: EmailLineItem[]): string {
+  return items
+    .map((item) => {
+      const variant = item.variant ? ` (${item.variant})` : "";
+      const prefix = item.parentProductId ? "  · included: " : "- ";
+      const unit =
+        item.unitPriceCents != null && Number.isFinite(item.unitPriceCents)
+          ? ` @ ${formatCadCents(item.unitPriceCents)}`
+          : "";
+      return `${prefix}${item.name}${variant} × ${item.quantity}${unit} — ${formatCadCents(item.totalCents)}`;
+    })
+    .join("\n");
+}
+
+export function buildOrderDetailsEmail(input: OrderDetailsEmailContent): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const rows = confirmationBillRows({
+    ...input.bill,
+    totalLabel:
+      input.bill.totalLabel ||
+      (input.paymentStatus === "paid" || input.paymentStatus === "refunded" ? "Total" : "Total due"),
+  });
+  const statusLabel = String(input.orderStatus || "").replace(/_/g, " ");
+  const paymentLabel = paymentMethodLabel({ paymentMethod: input.paymentMethod });
+  const subject = `Order details for ${input.orderNumber}`;
+  const html = layout({
+    preheader: `Order ${input.orderNumber} · ${statusLabel} · ${input.paymentStatus}`,
+    title: "Order details",
+    innerHtml: `
+      <p style="margin:0 0 12px;">Here are the full details for this Yogi's Depot order.</p>
+      <p style="margin:0 0 4px;"><strong>Order ${esc(input.orderNumber)}</strong></p>
+      <p style="margin:0 0 4px;">Order status: ${esc(statusLabel)}</p>
+      <p style="margin:0 0 4px;">Payment: ${esc(paymentLabel)} · ${esc(input.paymentStatus)}</p>
+      ${input.customerName ? `<p style="margin:0 0 18px;">Customer: ${esc(input.customerName)}</p>` : `<p style="margin:0 0 18px;"></p>`}
+      <h2 style="font-size:16px;margin:0 0 8px;color:#183C2B;">Items</h2>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${itemRowsHtml(input.items)}</table>
+      <h2 style="font-size:16px;margin:20px 0 8px;color:#183C2B;">Bill breakdown</h2>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${billRowsHtml(rows)}</table>
+      <h2 style="font-size:16px;margin:24px 0 8px;color:#183C2B;">Delivery address</h2>
+      <p style="margin:0;">${addressLines(input.address).map((line) => esc(line)).join("<br />")}</p>
+      ${input.orderUrl ? button(input.orderUrl, "View order") : ""}
+    `,
+  });
+  const text = [
+    "Here are the full details for this Yogi's Depot order.",
+    "",
+    `Order ${input.orderNumber}`,
+    `Order status: ${statusLabel}`,
+    `Payment: ${paymentLabel} · ${input.paymentStatus}`,
+    input.customerName ? `Customer: ${input.customerName}` : "",
+    "",
+    "Items",
+    itemLinesText(input.items),
+    "",
+    "Bill breakdown",
+    rows.map((row) => `${row.label}: ${moneyText(row.cents, row.tone)}`).join("\n"),
+    "",
+    "Delivery address",
+    addressLines(input.address).join("\n"),
+    input.orderUrl ? `\nView order: ${input.orderUrl}` : "",
+  ]
+    .filter((line) => line !== undefined)
+    .join("\n");
+  return { subject, html, text };
+}
+
+export type PaymentLinkEmailContent = {
+  orderNumber: string;
+  customerName?: string;
+  items: EmailLineItem[];
+  bill: EmailBillInput;
+  payUrl: string;
+  expiresAt: Date;
+  totalCents: number;
+};
+
+export function buildPaymentLinkEmail(input: PaymentLinkEmailContent): {
+  subject: string;
+  html: string;
+  text: string;
+} {
+  const hello = greeting(input.customerName);
+  const rows = confirmationBillRows({ ...input.bill, totalLabel: "Total due" });
+  const expires = input.expiresAt.toLocaleString("en-CA", { timeZone: "America/Edmonton" });
+  const subject = `Pay for your Yogi's Depot order ${input.orderNumber}`;
+  const html = layout({
+    preheader: `Pay ${formatCadCents(input.totalCents)} for order ${input.orderNumber}.`,
+    title: "Complete your payment",
+    innerHtml: `
+      <p style="margin:0 0 12px;">${esc(hello)}</p>
+      <p style="margin:0 0 16px;">An order was placed for you. Use the secure link below to pay by card. This link expires on ${esc(expires)} (Mountain Time).</p>
+      <p style="margin:0 0 4px;"><strong>Order ${esc(input.orderNumber)}</strong></p>
+      <p style="margin:0 0 18px;">Amount due: ${esc(formatCadCents(input.totalCents))}</p>
+      <h2 style="font-size:16px;margin:0 0 8px;color:#183C2B;">Items</h2>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${itemRowsHtml(input.items)}</table>
+      <h2 style="font-size:16px;margin:20px 0 8px;color:#183C2B;">Bill breakdown</h2>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${billRowsHtml(rows)}</table>
+      ${button(input.payUrl, "Pay using card")}
+      <p style="margin:16px 0 0;color:#6F6A63;font-size:13px;">If you did not expect this order, contact Yogi's Depot before paying.</p>
+    `,
+  });
+  const text = [
+    hello,
+    "",
+    "An order was placed for you. Use this secure link to pay by card.",
+    `This link expires on ${expires} (Mountain Time).`,
+    "",
+    `Order ${input.orderNumber}`,
+    `Amount due: ${formatCadCents(input.totalCents)}`,
+    "",
+    "Items",
+    itemLinesText(input.items),
+    "",
+    "Bill breakdown",
+    rows.map((row) => `${row.label}: ${moneyText(row.cents, row.tone)}`).join("\n"),
+    "",
+    `Pay using card: ${input.payUrl}`,
+  ].join("\n");
   return { subject, html, text };
 }

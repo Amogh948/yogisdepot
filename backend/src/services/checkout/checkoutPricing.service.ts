@@ -1,6 +1,7 @@
 import {
   DEFAULT_SUPERFAST_DELIVERY_FEE_CENTS,
   DELIVERY_SPEEDS,
+  type CouponFeeCategory,
   type DeliverySpeed,
 } from "../../config/constants";
 import { BadRequestError } from "../../errors/AppError";
@@ -72,6 +73,7 @@ export interface CheckoutBreakdown {
     discountType: "percentage" | "fixed";
     discountValue: number;
     amountCents: number;
+    feeCategory?: CouponFeeCategory;
   };
   /** Present when softCouponFailure is set and the coupon could not be applied. */
   couponError?: string;
@@ -276,26 +278,36 @@ export const checkoutPricingService = {
     const productDiscountCents = lines.reduce((s, l) => s + l.lineProductDiscountCents, 0);
 
     let couponDiscountCents = 0;
+    let couponFeeCategory: CouponFeeCategory = "product";
     let couponSnapshot: CheckoutBreakdown["couponSnapshot"];
     let couponError: string | undefined;
+    let pendingCouponCode: string | undefined;
     if (input.couponCode) {
       try {
         const applied = await couponService.applyCents(input.couponCode, input.userId, subtotalCents);
-        couponDiscountCents = applied.amountCents;
+        couponFeeCategory = couponService.feeCategoryOf(applied.coupon);
+        pendingCouponCode = applied.coupon.couponCode;
+        if (couponFeeCategory === "product") {
+          couponDiscountCents = applied.amountCents;
+        }
         couponSnapshot = {
           code: applied.coupon.couponCode,
           discountType: applied.coupon.discountType,
           discountValue: applied.coupon.discountValue,
           amountCents: applied.amountCents,
+          feeCategory: couponFeeCategory,
         };
       } catch (error) {
         if (input.softCouponFailure && error instanceof BadRequestError) {
           couponError = error.message;
+          couponFeeCategory = "product";
         } else {
           throw error;
         }
       }
     }
+
+    const productCouponDiscountCents = couponFeeCategory === "product" ? couponDiscountCents : 0;
 
     let scratchDiscountCents = 0;
     let scratchRewardId: string | undefined;
@@ -308,14 +320,14 @@ export const checkoutPricingService = {
       if (!reward) throw new BadRequestError("Scratch reward not found");
       scratchDiscountCents = computeScratchDiscountCents(
         reward,
-        subtotalCents - couponDiscountCents,
+        subtotalCents - productCouponDiscountCents,
       );
       scratchRewardId = String(reward._id);
       scratchRewardCode = reward.code;
     }
 
     const afterDiscounts = clampNonNegativeCents(
-      subtotalCents - couponDiscountCents - scratchDiscountCents,
+      subtotalCents - productCouponDiscountCents - scratchDiscountCents,
     );
 
     // Delivery fee + free-shipping threshold come from the matched postal area.
@@ -362,7 +374,53 @@ export const checkoutPricingService = {
       smallCartFeeCents = settings.smallCartFeeCents ?? 0;
     }
 
+    if (pendingCouponCode && couponFeeCategory !== "product") {
+      const feeBaseCents =
+        couponFeeCategory === "delivery"
+          ? deliveryFeeCents
+          : couponFeeCategory === "platform"
+            ? platformFeeCents
+            : couponFeeCategory === "handling"
+              ? handlingFeeCents
+              : smallCartFeeCents;
+      try {
+        if (feeBaseCents <= 0) {
+          throw new BadRequestError("This coupon does not apply because the selected fee is currently zero");
+        }
+        const applied = await couponService.applyCents(pendingCouponCode, input.userId, subtotalCents, {
+          baseCents: feeBaseCents,
+        });
+        couponDiscountCents = applied.amountCents;
+        couponSnapshot = {
+          code: applied.coupon.couponCode,
+          discountType: applied.coupon.discountType,
+          discountValue: applied.coupon.discountValue,
+          amountCents: applied.amountCents,
+          feeCategory: couponFeeCategory,
+        };
+      } catch (error) {
+        if (input.softCouponFailure && error instanceof BadRequestError) {
+          couponError = error.message;
+          couponDiscountCents = 0;
+          couponSnapshot = undefined;
+          couponFeeCategory = "product";
+        } else {
+          throw error;
+        }
+      }
+    }
+
+    const feeCouponDiscountCents = couponFeeCategory === "product" ? 0 : couponDiscountCents;
     const feesCents = addCents(deliveryFeeCents, platformFeeCents, handlingFeeCents, smallCartFeeCents);
+    const feesAfterCouponCents = clampNonNegativeCents(feesCents - feeCouponDiscountCents);
+    const taxedPlatformFeeCents =
+      couponFeeCategory === "platform"
+        ? clampNonNegativeCents(platformFeeCents - couponDiscountCents)
+        : platformFeeCents;
+    const taxedDeliveryFeeCents =
+      couponFeeCategory === "delivery"
+        ? clampNonNegativeCents(deliveryFeeCents - couponDiscountCents)
+        : deliveryFeeCents;
 
     // Grocery tax rules:
     // - Non-taxable groceries are excluded from the product tax base.
@@ -384,7 +442,7 @@ export const checkoutPricingService = {
       taxCategories.map((category) => [String(category._id), category.taxability as Taxability]),
     );
 
-    const discountPool = couponDiscountCents + scratchDiscountCents;
+    const discountPool = productCouponDiscountCents + scratchDiscountCents;
     const groceryTax = buildGroceryAwareTaxLines({
       lines: lines.map((line) => ({
         skuId: line.skuId,
@@ -396,8 +454,8 @@ export const checkoutPricingService = {
       })),
       subtotalCents,
       discountPoolCents: discountPool,
-      platformFeeCents,
-      deliveryFeeCents,
+      platformFeeCents: taxedPlatformFeeCents,
+      deliveryFeeCents: taxedDeliveryFeeCents,
     });
 
     const destination: TaxDestination = input.shippingDestination || {
@@ -421,7 +479,7 @@ export const checkoutPricingService = {
       deliveryFeeTaxed: groceryTax.deliveryFeeTaxed,
     };
 
-    const totalCents = addCents(afterDiscounts, feesCents, calculatedTax.totalTaxCents);
+    const totalCents = addCents(afterDiscounts, feesAfterCouponCents, calculatedTax.totalTaxCents);
     const totalMrpCents = lines.reduce((sum, line) => sum + line.mrpCents * line.quantity, 0);
     const discountOnMrpCents = clampNonNegativeCents(totalMrpCents - subtotalCents);
     const totalSavingsCents = clampNonNegativeCents(

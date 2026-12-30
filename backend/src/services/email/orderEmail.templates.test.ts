@@ -157,8 +157,23 @@ describe("order confirmation email", () => {
     });
     const smallCart = rows.find((row) => row.label === "Small cart fee");
     expect(smallCart?.cents).toBe(199);
-    const total = rows.find((row) => row.label === "Total paid");
-    expect(total?.cents).toBe(2727);
+  });
+
+  it("keeps a delivery-fee coupon off the merchandise subtotal", () => {
+    const rows = confirmationBillRows({
+      subtotalCents: 2000,
+      couponDiscountCents: 100,
+      couponCode: "SHIP1",
+      couponFeeCategory: "delivery",
+      platformFeeCents: 99,
+      handlingFeeCents: 0,
+      deliveryFeeCents: 499,
+      taxCents: 80,
+      totalCents: 2578,
+    });
+    expect(rows.find((row) => row.label === "Coupon (SHIP1) on delivery fee")?.cents).toBe(-100);
+    expect(rows.find((row) => row.label === "Small cart fee")).toBeUndefined();
+    expect(rows.find((row) => row.tone === "total")?.cents).toBe(2578);
   });
 });
 

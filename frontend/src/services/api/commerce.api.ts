@@ -114,6 +114,7 @@ export type EligibleCoupon = {
   reason: string | null;
   minOrderValueCents: number;
   maxDiscountAmountCents: number | null;
+  feeCategory?: "product" | "delivery" | "platform" | "handling" | "small_cart";
 };
 
 export const couponsApi = {

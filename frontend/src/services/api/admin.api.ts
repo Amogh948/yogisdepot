@@ -97,6 +97,8 @@ export const adminApi = {
     return { items: result.data, pagination: result.pagination as Pagination };
   },
   customer: (id: string) => unwrap<User & { addresses?: Address[] }>(api.get(`/admin/customers/${id}`)),
+  createCustomer: (payload: Record<string, unknown>) =>
+    unwrap<User & { addresses?: Address[] }>(api.post("/admin/customers", payload)),
   updateCustomer: (id: string, payload: Record<string, unknown>) =>
     unwrap<User & { addresses?: Address[] }>(api.put(`/admin/customers/${id}`, payload)),
   setCustomerActive: (id: string, isActive: boolean) => unwrap<User>(api.patch(`/admin/customers/${id}`, { isActive })),
@@ -236,6 +238,10 @@ export const adminApi = {
   syncSquarePayment: (id: string) => unwrap<Order>(api.post(`/admin/orders/${id}/sync-square-payment`)),
   markPaymentReceived: (id: string, payload?: { adminNote?: string; confirmOrder?: boolean }) =>
     unwrap<Order>(api.post(`/admin/orders/${id}/mark-payment-received`, payload || {})),
+  sendOrderEmail: (id: string, email: string) =>
+    unwrap<{ to: string; result: string }>(api.post(`/admin/orders/${id}/email`, { email })),
+  sendPaymentLink: (id: string, email?: string) =>
+    unwrap<{ sentTo: string; expiresAt?: string }>(api.post(`/admin/orders/${id}/payment-link`, email ? { email } : {})),
   approveRefundRequest: (id: string, payload?: { adminNote?: string }) =>
     unwrap<Order>(api.post(`/admin/orders/${id}/refund-request/approve`, payload || {})),
   rejectRefundRequest: (id: string, payload?: { adminNote?: string }) =>

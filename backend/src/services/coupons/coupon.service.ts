@@ -1,6 +1,8 @@
+import { CouponFeeCategory } from "../../config/constants";
 import { BadRequestError, NotFoundError } from "../../errors/AppError";
 import { Coupon, CouponDocument } from "../../models/Coupon";
 import { CouponRedemption } from "../../models/CouponRedemption";
+import { User } from "../../models/User";
 import { applyBps, clampNonNegativeCents, dollarsToCents } from "../../utils/money";
 import { buildPagination, parsePagination } from "../../utils/pagination";
 
@@ -9,6 +11,34 @@ export interface AppliedCoupon {
   /** @deprecated dollar amount */
   amount: number;
   amountCents: number;
+}
+
+export type CouponWriteInput = Partial<CouponDocument> & {
+  couponCode?: string;
+  customerEmail?: string;
+};
+
+export type CouponFeeBases = {
+  deliveryFeeCents?: number;
+  platformFeeCents?: number;
+  handlingFeeCents?: number;
+  smallCartFeeCents?: number;
+};
+
+function feeCategoryLabel(category: CouponFeeCategory): string {
+  if (category === "delivery") return "delivery fee";
+  if (category === "platform") return "platform fee";
+  if (category === "handling") return "handling fee";
+  if (category === "small_cart") return "small cart fee";
+  return "product cost";
+}
+
+function feeBaseCents(category: CouponFeeCategory, fees?: CouponFeeBases): number | undefined {
+  if (category === "product") return undefined;
+  if (category === "delivery") return Math.max(0, Number(fees?.deliveryFeeCents ?? 0));
+  if (category === "platform") return Math.max(0, Number(fees?.platformFeeCents ?? 0));
+  if (category === "handling") return Math.max(0, Number(fees?.handlingFeeCents ?? 0));
+  return Math.max(0, Number(fees?.smallCartFeeCents ?? 0));
 }
 
 function minOrderCents(coupon: CouponDocument): number {
@@ -27,29 +57,75 @@ function maxDiscountCents(coupon: CouponDocument): number | undefined {
   return undefined;
 }
 
+function feeCategoryOf(coupon: CouponDocument): CouponFeeCategory {
+  return coupon.feeCategory || "product";
+}
+
+function computeDiscountCents(coupon: CouponDocument, baseCents: number): number {
+  let amountCents: number;
+  if (coupon.discountType === "percentage") {
+    amountCents = applyBps(baseCents, coupon.discountValue * 100);
+  } else {
+    // Prefer treating fixed discountValue as cents when >= 100 or when maxDiscountCents is set;
+    // migration converts legacy dollar fixed values to cents.
+    amountCents = coupon.discountValue;
+    if (coupon.discountValue > 0 && coupon.discountValue < 100 && !coupon.maximumDiscountCents && coupon.minimumOrderValue) {
+      amountCents = dollarsToCents(coupon.discountValue);
+    }
+  }
+  const maxCents = maxDiscountCents(coupon);
+  if (maxCents !== undefined) {
+    amountCents = Math.min(amountCents, maxCents);
+  }
+  return clampNonNegativeCents(Math.min(amountCents, Math.max(0, baseCents)));
+}
+
+async function resolveAssignment(customerEmail?: string) {
+  const email = String(customerEmail || "").trim().toLowerCase();
+  if (!email) {
+    return { assignedCustomerId: undefined, assignedCustomerEmail: undefined };
+  }
+  const customer = await User.findOne({ email, role: "customer" });
+  if (!customer) {
+    throw new BadRequestError("No customer account found for that email. Create the customer first.");
+  }
+  return { assignedCustomerId: customer._id, assignedCustomerEmail: customer.email };
+}
+
+function withMoneyFields(input: CouponWriteInput) {
+  const payload: CouponWriteInput = { ...input };
+  if (payload.couponCode) payload.couponCode = payload.couponCode.toUpperCase();
+  if (payload.minimumOrderValue != null && payload.minimumOrderValueCents == null) {
+    payload.minimumOrderValueCents = dollarsToCents(payload.minimumOrderValue);
+  }
+  if (payload.maximumDiscount != null && payload.maximumDiscountCents == null) {
+    payload.maximumDiscountCents = dollarsToCents(payload.maximumDiscount);
+  }
+  return payload;
+}
+
 export const couponService = {
-  async create(input: Partial<CouponDocument> & { couponCode: string }) {
-    const payload = {
-      ...input,
-      couponCode: input.couponCode.toUpperCase(),
-    };
-    if (payload.minimumOrderValue != null && payload.minimumOrderValueCents == null) {
-      payload.minimumOrderValueCents = dollarsToCents(payload.minimumOrderValue);
-    }
-    if (payload.maximumDiscount != null && payload.maximumDiscountCents == null) {
-      payload.maximumDiscountCents = dollarsToCents(payload.maximumDiscount);
-    }
-    // If discount is fixed and looks like dollars (< 1000 without cents field intent), keep as provided;
-    // admin UI should send cents for fixed discounts going forward.
-    return Coupon.create(payload);
+  async create(input: CouponWriteInput & { couponCode: string }) {
+    const { customerEmail, ...rest } = input;
+    const payload = withMoneyFields(rest);
+    const assignment = customerEmail !== undefined ? await resolveAssignment(customerEmail) : {};
+    return Coupon.create({
+      ...payload,
+      ...assignment,
+      feeCategory: payload.feeCategory || "product",
+    });
   },
 
-  async update(id: string, input: Partial<CouponDocument>) {
-    const coupon = await Coupon.findByIdAndUpdate(
-      id,
-      input.couponCode ? { ...input, couponCode: input.couponCode.toUpperCase() } : input,
-      { new: true },
-    );
+  async update(id: string, input: CouponWriteInput) {
+    const { customerEmail, ...rest } = input;
+    const payload = withMoneyFields(rest);
+    const email = customerEmail !== undefined ? String(customerEmail || "").trim() : undefined;
+    const assignment = email !== undefined ? await resolveAssignment(email) : {};
+    const update =
+      email === ""
+        ? { $set: payload, $unset: { assignedCustomerId: 1, assignedCustomerEmail: 1 } }
+        : { ...payload, ...assignment };
+    const coupon = await Coupon.findByIdAndUpdate(id, update, { new: true });
     if (!coupon) {
       throw new NotFoundError("Coupon not found");
     }
@@ -73,10 +149,18 @@ export const couponService = {
     return coupon;
   },
 
-  async applyCents(code: string, userId: string, subtotalCents: number): Promise<AppliedCoupon> {
+  async applyCents(
+    code: string,
+    userId: string,
+    subtotalCents: number,
+    options?: { baseCents?: number },
+  ): Promise<AppliedCoupon> {
     const coupon = await Coupon.findOne({ couponCode: code.toUpperCase() });
     if (!coupon || !coupon.isActive) {
       throw new BadRequestError("Invalid coupon code");
+    }
+    if (coupon.assignedCustomerId && String(coupon.assignedCustomerId) !== String(userId)) {
+      throw new BadRequestError("This coupon is not valid for your account");
     }
     const now = new Date();
     if (now < coupon.startDate || now > coupon.endDate) {
@@ -94,22 +178,9 @@ export const couponService = {
       throw new BadRequestError("You have already used this coupon");
     }
 
-    let amountCents: number;
-    if (coupon.discountType === "percentage") {
-      amountCents = applyBps(subtotalCents, coupon.discountValue * 100);
-    } else {
-      // Prefer treating fixed discountValue as cents when >= 100 or when maxDiscountCents is set;
-      // migration converts legacy dollar fixed values to cents.
-      amountCents = coupon.discountValue;
-      if (coupon.discountValue > 0 && coupon.discountValue < 100 && !coupon.maximumDiscountCents && coupon.minimumOrderValue) {
-        amountCents = dollarsToCents(coupon.discountValue);
-      }
-    }
-    const maxCents = maxDiscountCents(coupon);
-    if (maxCents !== undefined) {
-      amountCents = Math.min(amountCents, maxCents);
-    }
-    amountCents = clampNonNegativeCents(Math.min(amountCents, subtotalCents));
+    const baseCents =
+      typeof options?.baseCents === "number" ? options.baseCents : subtotalCents;
+    const amountCents = computeDiscountCents(coupon, baseCents);
     return { coupon, amountCents, amount: amountCents / 100 };
   },
 
@@ -118,33 +189,52 @@ export const couponService = {
     return this.applyCents(code, userId, dollarsToCents(subtotal));
   },
 
+  feeCategoryOf,
+  feeCategoryLabel,
+  feeBaseCents,
+
   /**
    * List active coupons for the current cart subtotal (selling cents).
+   * Fee-category coupons use the matching fee as the discount base.
    * Uses the same applyCents rules as checkout; does not mutate usage.
    */
-  async listEligible(userId: string, subtotalCents: number) {
+  async listEligible(userId: string, subtotalCents: number, fees?: CouponFeeBases) {
     const now = new Date();
     const coupons = await Coupon.find({
       isActive: true,
       startDate: { $lte: now },
       endDate: { $gte: now },
+      $or: [
+        { assignedCustomerId: { $exists: false } },
+        { assignedCustomerId: null },
+        { assignedCustomerId: userId },
+      ],
     }).sort({ couponCode: 1 });
 
     const rows = await Promise.all(
       coupons.map(async (coupon) => {
+        const category = feeCategoryOf(coupon);
+        const categoryLabel = feeCategoryLabel(category);
         const base = {
           code: coupon.couponCode,
           description:
             coupon.discountType === "percentage"
-              ? `${coupon.discountValue}% off`
-              : `$${(coupon.discountValue / 100).toFixed(2)} off`,
+              ? `${coupon.discountValue}% off ${categoryLabel}`
+              : `$${(coupon.discountValue / 100).toFixed(2)} off ${categoryLabel}`,
           discountType: coupon.discountType,
           discountValue: coupon.discountValue,
           minOrderValueCents: minOrderCents(coupon),
           maxDiscountAmountCents: maxDiscountCents(coupon) ?? null,
+          feeCategory: category,
         };
         try {
-          const applied = await this.applyCents(coupon.couponCode, userId, subtotalCents);
+          const feeBase = feeBaseCents(category, fees);
+          if (category !== "product" && (feeBase ?? 0) <= 0) {
+            throw new BadRequestError("This coupon does not apply because the selected fee is currently zero");
+          }
+          const applied = await this.applyCents(coupon.couponCode, userId, subtotalCents, {
+            baseCents: feeBase,
+          });
           return {
             ...base,
             discountAmountCents: applied.amountCents,

@@ -52,7 +52,16 @@ export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 export const ORDER_PAYMENT_METHODS = ["cod", "square", "mock_online", "razorpay", "interac", "manual"] as const;
 export type OrderPaymentMethod = (typeof ORDER_PAYMENT_METHODS)[number];
 /** Admin phone/manual order payment choices. */
-export const ADMIN_ORDER_PAYMENT_METHODS = ["manual", "interac", "cod"] as const;
+export const ADMIN_ORDER_PAYMENT_METHODS = ["manual", "interac", "cod", "square"] as const;
+
+export const COUPON_FEE_CATEGORIES = [
+  "product",
+  "delivery",
+  "platform",
+  "handling",
+  "small_cart",
+] as const;
+export type CouponFeeCategory = (typeof COUPON_FEE_CATEGORIES)[number];
 export type AdminOrderPaymentMethod = (typeof ADMIN_ORDER_PAYMENT_METHODS)[number];
 
 export const DISCOUNT_TYPES = ["percentage", "fixed"] as const;

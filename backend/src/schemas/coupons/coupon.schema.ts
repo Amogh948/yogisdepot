@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { DISCOUNT_TYPES } from "../../config/constants";
+import { COUPON_FEE_CATEGORIES, DISCOUNT_TYPES } from "../../config/constants";
 
 export const couponSchema = z.object({
   couponCode: z.string().min(3).max(24),
@@ -12,6 +12,8 @@ export const couponSchema = z.object({
   usageLimit: z.number().int().min(1).optional(),
   perUserLimit: z.number().int().min(1).default(1),
   isActive: z.boolean().optional(),
+  customerEmail: z.string().trim().email().optional().or(z.literal("")),
+  feeCategory: z.enum(COUPON_FEE_CATEGORIES).optional().default("product"),
 });
 
 export const couponUpdateSchema = couponSchema.partial();

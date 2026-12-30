@@ -21,6 +21,7 @@ import {
 import { CartPage } from "./pages/customer/CartPage";
 import { CheckoutPage } from "./pages/customer/CheckoutPage";
 import { OrderSuccessPage } from "./pages/customer/OrderSuccessPage";
+import { PayOrderPage } from "./pages/customer/PayOrderPage";
 import { OrderDetailPage, OrdersPage } from "./pages/customer/OrdersPage";
 import { AddressesPage, ProfilePage, VendorApplyPage, WishlistPage } from "./pages/customer/AccountPages";
 import {
@@ -80,6 +81,7 @@ export default function App() {
         <Route path="brands" element={<BrandsPage />} />
         <Route path="brands/:slug" element={<BrandDetailPage />} />
         <Route path="help" element={<HelpPage />} />
+        <Route path="pay/:token" element={<PayOrderPage />} />
         <Route path="account" element={<Navigate to="/profile" replace />} />
         <Route path="account/orders" element={<Navigate to="/orders" replace />} />
         <Route path="account/wishlist" element={<Navigate to="/wishlist" replace />} />
@@ -133,6 +135,7 @@ export default function App() {
           <Route path="orders/new" element={<AdminCreateOrderPage />} />
           <Route path="orders/:id" element={<AdminOrderDetailPage />} />
           <Route path="customers" element={<AdminCustomersPage />} />
+          <Route path="customers/new" element={<AdminCustomerFormPage />} />
           <Route path="customers/:id" element={<AdminCustomerFormPage />} />
           <Route path="coupons" element={<AdminCouponsPage />} />
           <Route path="coupons/new" element={<AdminCouponFormPage />} />

@@ -60,12 +60,25 @@ function OrderBillBreakdown({ order }: { order: Order }) {
     order.couponDiscountCents ?? order.coupon?.amountCents,
     order.coupon?.amount ?? order.discount,
   );
+  const couponFeeCategory = order.couponFeeCategory || order.coupon?.feeCategory || "product";
+  const feeCoupon = couponFeeCategory !== "product" ? couponDiscount : 0;
+  const productCoupon = couponFeeCategory === "product" ? couponDiscount : 0;
+  const couponFeeLabel =
+    couponFeeCategory === "delivery"
+      ? "delivery fee"
+      : couponFeeCategory === "platform"
+        ? "platform fee"
+        : couponFeeCategory === "handling"
+          ? "handling fee"
+          : couponFeeCategory === "small_cart"
+            ? "small cart fee"
+            : "";
   const discountTotal =
     typeof order.productDiscountCents === "number" ||
     typeof order.scratchDiscountCents === "number" ||
     typeof order.couponDiscountCents === "number"
-      ? productDiscount + scratchDiscount + couponDiscount
-      : Number(order.discount ?? 0);
+      ? productDiscount + scratchDiscount + productCoupon
+      : Math.max(0, Number(order.discount ?? 0) - feeCoupon);
   const delivery = dollarsFromCents(order.deliveryFeeCents, order.shippingFee);
   const platformFee = dollarsFromCents(order.platformFeeCents, 0);
   const handlingFee = dollarsFromCents(order.handlingFeeCents, 0);
@@ -121,16 +134,40 @@ function OrderBillBreakdown({ order }: { order: Order }) {
               <dt className="text-yd-muted">Delivery</dt>
               <dd className="font-medium text-yd-ink">{formatCad(delivery)}</dd>
             </div>
+            {feeCoupon > 0 && (couponFeeCategory === "delivery" || couponFeeCategory === "small_cart") ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-yd-muted">
+                  Coupon{order.coupon?.code ? ` (${order.coupon.code})` : ""} on {couponFeeLabel}
+                </dt>
+                <dd className="font-medium text-yd-green">−{formatCad(feeCoupon)}</dd>
+              </div>
+            ) : null}
             {platformFee > 0 ? (
               <div className="flex justify-between gap-4">
                 <dt className="text-yd-muted">Platform fee</dt>
                 <dd className="font-medium text-yd-ink">{formatCad(platformFee)}</dd>
               </div>
             ) : null}
+            {feeCoupon > 0 && couponFeeCategory === "platform" ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-yd-muted">
+                  Coupon{order.coupon?.code ? ` (${order.coupon.code})` : ""} on {couponFeeLabel}
+                </dt>
+                <dd className="font-medium text-yd-green">−{formatCad(feeCoupon)}</dd>
+              </div>
+            ) : null}
             {handlingFee > 0 ? (
               <div className="flex justify-between gap-4">
                 <dt className="text-yd-muted">Handling</dt>
                 <dd className="font-medium text-yd-ink">{formatCad(handlingFee)}</dd>
+              </div>
+            ) : null}
+            {feeCoupon > 0 && couponFeeCategory === "handling" ? (
+              <div className="flex justify-between gap-4">
+                <dt className="text-yd-muted">
+                  Coupon{order.coupon?.code ? ` (${order.coupon.code})` : ""} on {couponFeeLabel}
+                </dt>
+                <dd className="font-medium text-yd-green">−{formatCad(feeCoupon)}</dd>
               </div>
             ) : null}
             <div className="flex justify-between gap-4">
