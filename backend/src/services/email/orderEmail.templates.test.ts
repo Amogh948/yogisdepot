@@ -46,7 +46,7 @@ describe("order confirmation email", () => {
     orderNumber: "YD-1001",
     customerName: "Priya Shah",
     items: [
-      { name: "Garlic <script>", variant: "750 g", quantity: 2, totalCents: 1058 },
+      { name: "Garlic <script>", variant: "750 g", quantity: 2, unitPriceCents: 529, totalCents: 1058 },
     ],
     bill: {
       subtotalCents: 2000,
@@ -83,12 +83,17 @@ describe("order confirmation email", () => {
     expect(email.text).toContain("Garlic <script>");
     expect(email.text).toContain("750 g");
     expect(email.text).toContain("× 2");
+    expect(email.text).toContain("Bill breakdown");
     expect(email.text).toContain("Product subtotal");
+    expect(email.text).toContain("Coupon (SAVE2)");
     expect(email.text).toContain("Platform fee");
+    expect(email.text).toContain("Handling fee");
     expect(email.text).toContain("Delivery fee (superfast)");
     expect(email.text).toContain("Small cart fee");
     expect(email.text).toContain("Tax (AB)");
     expect(email.text).toContain("Total paid");
+    expect(email.html).toContain("Bill breakdown");
+    expect(email.html).toContain("Qty 2");
     expect(email.text).toContain("123 Main St");
     expect(email.text).toContain("Calgary");
     expect(email.text).toContain("T2P 1A1");
@@ -98,6 +103,40 @@ describe("order confirmation email", () => {
     expect(email.html).toContain("&lt;script&gt;");
     expect(email.html).not.toContain("<script>");
     expect(email.html).toContain("https://www.yogisdepot.com/orders/abc");
+  });
+
+  it("includes an Interac transfer block and total due when payment is still pending", () => {
+    const pending = buildOrderConfirmationEmail({
+      orderNumber: "YD-1002",
+      customerName: "Priya",
+      items: [{ name: "Rice", quantity: 1, unitPriceCents: 1299, totalCents: 1299 }],
+      bill: {
+        subtotalCents: 1299,
+        platformFeeCents: 0,
+        deliveryFeeCents: 0,
+        taxCents: 0,
+        totalCents: 1299,
+      },
+      address: {
+        fullName: "Priya Shah",
+        addressLine1: "123 Main St",
+        city: "Calgary",
+        state: "AB",
+        postalCode: "T2P 1A1",
+        country: "Canada",
+      },
+      estimatedDelivery: "Wed, Oct 28",
+      paymentMethod: "interac",
+      orderUrl: "https://www.yogisdepot.com/orders/abc",
+      awaitingPayment: true,
+      interacEmail: "pay@yogisdepot.com",
+      interacInstructions: "Send the order total.",
+    });
+    expect(pending.html).toContain("Bill breakdown");
+    expect(pending.text).toContain("Total due");
+    expect(pending.text).toContain("pay@yogisdepot.com");
+    expect(pending.text).toContain("YD-1002");
+    expect(pending.text).not.toContain("Payment was received");
   });
 
   it("does not invent card digits", () => {

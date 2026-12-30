@@ -44,8 +44,7 @@ import {
   useCartSyncPending,
 } from "../../hooks/useCommerceActions";
 
-type SquareCheckoutSession = {
-  orderId: string;
+type SquareCheckoutConfig = {
   applicationId: string;
   locationId: string;
   environment: SquareEnvironment;
@@ -112,13 +111,12 @@ export function CheckoutPage() {
   const [couponCode, setCouponCode] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState("");
   const [paying, setPaying] = useState(false);
-  const [squareSession, setSquareSession] = useState<SquareCheckoutSession | null>(null);
+  const [pendingSquareOrderId, setPendingSquareOrderId] = useState<string | null>(null);
   const [cardReady, setCardReady] = useState(false);
   const [applePayAvailable, setApplePayAvailable] = useState(false);
   const [googlePayAvailable, setGooglePayAvailable] = useState(false);
   const [showAddressForm, setShowAddressForm] = useState(false);
   const [detecting, setDetecting] = useState(false);
-  const autoStartedCardCheckout = useRef(false);
   const squareCheckoutRef = useRef<SquareCheckoutMethods | null>(null);
   const applePayLikely = canAttemptApplePay();
 
@@ -316,23 +314,23 @@ export function CheckoutPage() {
     await queryClient.invalidateQueries({ queryKey: ["orders"] });
   };
 
-  // If cart changed after a Square session started, abandon stale payment amount.
-  useEffect(() => {
-    if (!squareSession || !fingerprint) return;
-    const sessionKey = `square-fp:${squareSession.orderId}`;
-    const prior = sessionStorage.getItem(sessionKey);
-    if (!prior) {
-      sessionStorage.setItem(sessionKey, fingerprint);
-      return;
-    }
-    if (prior !== fingerprint) {
-      sessionStorage.removeItem(sessionKey);
-      void abandonPayment(squareSession.orderId);
-      setSquareSession(null);
-      autoStartedCardCheckout.current = false;
-      toast("Cart changed — refreshing payment amount", "info");
-    }
-  }, [fingerprint, squareSession, toast]);
+  const quotePayload = quote.data?.data as { totalCents?: number; total?: number } | undefined;
+  const quoteTotalCents = Number.isFinite(quotePayload?.totalCents)
+    ? Math.round(Number(quotePayload?.totalCents))
+    : Math.round(Number(quotePayload?.total ?? 0) * 100);
+  const squareCheckout = useMemo<SquareCheckoutConfig | null>(() => {
+    const cfg = paymentConfig.data?.data;
+    if (!squareEnabled || !cfg?.squareApplicationId || !cfg.squareLocationId) return null;
+    if (!Number.isFinite(quoteTotalCents) || quoteTotalCents <= 0) return null;
+    return {
+      applicationId: cfg.squareApplicationId,
+      locationId: cfg.squareLocationId,
+      environment: (cfg.squareEnvironment || "sandbox") as SquareEnvironment,
+      amountCents: quoteTotalCents,
+      currency: "CAD",
+    };
+  }, [paymentConfig.data?.data, quoteTotalCents, squareEnabled]);
+  const squareFormReady = step === 3 && paymentMethod === "square" && Boolean(squareCheckout) && !undeliverable;
 
   // Prefetch Square while the buyer is still on address/delivery so payment step feels instant.
   useEffect(() => {
@@ -346,7 +344,7 @@ export function CheckoutPage() {
   }, [squareEnabled, paymentConfig.data?.data]);
 
   useEffect(() => {
-    if (!squareSession) {
+    if (!squareFormReady || !squareCheckout) {
       setCardReady(false);
       setApplePayAvailable(false);
       setGooglePayAvailable(false);
@@ -357,13 +355,13 @@ export function CheckoutPage() {
     setApplePayAvailable(false);
     setGooglePayAvailable(false);
     void attachSquareCheckoutMethods({
-      applicationId: squareSession.applicationId,
-      locationId: squareSession.locationId,
-      environment: squareSession.environment,
+      applicationId: squareCheckout.applicationId,
+      locationId: squareCheckout.locationId,
+      environment: squareCheckout.environment,
       containerSelector: "#square-card-container",
       postalCode: selected ? postalCodeForSquare(selected.postalCode, selected.country) : undefined,
-      amount: centsToSquareAmount(squareSession.amountCents),
-      currencyCode: squareSession.currency || "CAD",
+      amount: centsToSquareAmount(squareCheckout.amountCents),
+      currencyCode: squareCheckout.currency || "CAD",
       countryCode: selected ? toSquareCountryCode(selected.country) : "CA",
       label: "Yogis Depot",
       googlePayContainerSelector: "#square-google-pay-button",
@@ -382,8 +380,6 @@ export function CheckoutPage() {
       .catch((error: unknown) => {
         if (cancelled) return;
         toast(error instanceof Error ? error.message : "Unable to load payment form", "error");
-        void abandonPayment(squareSession.orderId);
-        setSquareSession(null);
       });
 
     return () => {
@@ -392,69 +388,42 @@ export function CheckoutPage() {
       squareCheckoutRef.current = null;
       void current?.destroy();
     };
-  }, [squareSession, toast, selected?.postalCode, selected?.country]);
+  }, [squareFormReady, squareCheckout, toast, selected?.postalCode, selected?.country]);
 
-  const placeOrder = useMutation({
-    mutationFn: async () => {
-      if (undeliverable) {
-        throw new ApiError(undeliverableMessage, 400);
-      }
-      // Soft sync only — a full cart/quote/eligible refresh here delayed Square load
-      // and re-triggered the checkout loading gate when the fingerprint changed.
-      await ensureCartSynced(queryClient, { refresh: false });
-      return ordersApi.create({
-        addressId: entityId(selected!),
-        paymentMethod,
-        deliverySpeed: effectiveDeliverySpeed,
-        couponCode: appliedCoupon || couponCode || undefined,
-      });
-    },
+  const createCheckoutOrder = async (method: "square" | "interac") => {
+    if (undeliverable) {
+      throw new ApiError(undeliverableMessage, 400);
+    }
+    if (!selected) {
+      throw new ApiError("Select a delivery address", 400);
+    }
+    await ensureCartSynced(queryClient, { refresh: false });
+    return ordersApi.create({
+      addressId: entityId(selected),
+      paymentMethod: method,
+      deliverySpeed: effectiveDeliverySpeed,
+      couponCode: appliedCoupon || couponCode || undefined,
+    });
+  };
+
+  const placeInteracOrder = useMutation({
+    mutationFn: async () => createCheckoutOrder("interac"),
     onSuccess: async (result) => {
       const orderId = entityId(result.data.order);
-      if (paymentMethod === "interac") {
-        await finish(
-          orderId,
-          "Order placed — complete your Interac e-Transfer to confirm",
-          { celebrate: false },
-        );
-        return;
-      }
-      const payload = result.data.payment.clientPayload;
-      const applicationId = String(payload?.applicationId || "");
-      const locationId = String(payload?.locationId || "");
-      if (!payload || !applicationId || !locationId) {
-        toast("Unable to start card checkout", "error");
-        await abandonPayment(orderId);
-        autoStartedCardCheckout.current = false;
-        return;
-      }
-      const amountCents = Number(payload.amountCents);
-      if (!Number.isFinite(amountCents) || amountCents <= 0) {
-        toast("Unable to start card checkout (invalid amount)", "error");
-        await abandonPayment(orderId);
-        autoStartedCardCheckout.current = false;
-        return;
-      }
-      setSquareSession({
+      await finish(
         orderId,
-        applicationId,
-        locationId,
-        environment: (String(payload.environment || "sandbox") as SquareEnvironment) || "sandbox",
-        amountCents,
-        currency: String(payload.currency || "CAD"),
-      });
+        "Order placed — complete your Interac e-Transfer to confirm",
+        { celebrate: false },
+      );
     },
     onError: (error) => {
-      autoStartedCardCheckout.current = false;
       toast(error instanceof ApiError ? error.message : "Checkout failed", "error");
     },
   });
 
-  const completeSquarePayment = async (sourceId: string) => {
-    if (!squareSession) return;
-    const order = await ordersApi.verifyPayment(squareSession.orderId, { sourceId });
-    const orderId = squareSession.orderId;
-    setSquareSession(null);
+  const completeSquarePayment = async (orderId: string, sourceId: string) => {
+    const order = await ordersApi.verifyPayment(orderId, { sourceId });
+    setPendingSquareOrderId(null);
     const status = order.data.paymentStatus;
     if (status === "paid") {
       await finish(orderId, "Payment successful", { celebrate: true });
@@ -466,30 +435,30 @@ export function CheckoutPage() {
     }
   };
 
-  const handleSquarePayError = async (error: unknown) => {
-    if (!squareSession) return;
+  const handleSquarePayError = async (error: unknown, orderId?: string | null) => {
     const message = error instanceof ApiError || error instanceof Error ? error.message : "Payment failed";
-    // Keep the pending order + form on challenge/sheet cancel so the buyer can retry.
     const cancelled =
       /transaction was cancell?ed|verif(?:ication|y).*cancell?ed|tokeniz(?:ation|e).*cancell?ed|cancell?ed/i.test(
         message,
       );
     toast(cancelled ? "Transaction was cancelled" : message, cancelled ? "info" : "error");
-    if (!cancelled) {
-      await abandonPayment(squareSession.orderId);
-      setSquareSession(null);
+    const failedOrderId = orderId || pendingSquareOrderId;
+    if (!cancelled && failedOrderId) {
+      await abandonPayment(failedOrderId);
+      setPendingSquareOrderId(null);
     }
   };
 
   const payWithSquare = async () => {
-    if (!squareSession || !squareCheckoutRef.current || !selected || paying) return;
+    if (!squareCheckout || !squareCheckoutRef.current || !selected || paying) return;
     setPaying(true);
+    let orderId = pendingSquareOrderId;
     try {
       const [givenName, ...familyParts] = (selected.fullName || "").trim().split(/\s+/);
       const familyName = familyParts.join(" ") || user?.lastName || givenName;
       const tokenized = await squareCheckoutRef.current.tokenizeCard({
-        amount: centsToSquareAmount(squareSession.amountCents),
-        currencyCode: squareSession.currency || "CAD",
+        amount: centsToSquareAmount(squareCheckout.amountCents),
+        currencyCode: squareCheckout.currency || "CAD",
         intent: "CHARGE",
         customerInitiated: true,
         sellerKeyedIn: false,
@@ -505,9 +474,14 @@ export function CheckoutPage() {
           countryCode: toSquareCountryCode(selected.country),
         },
       });
-      await completeSquarePayment(tokenized.sourceId);
+      if (!orderId) {
+        const created = await createCheckoutOrder("square");
+        orderId = entityId(created.data.order);
+        setPendingSquareOrderId(orderId);
+      }
+      await completeSquarePayment(orderId, tokenized.sourceId);
     } catch (error) {
-      await handleSquarePayError(error);
+      await handleSquarePayError(error, orderId);
     } finally {
       setPaying(false);
     }
@@ -515,74 +489,48 @@ export function CheckoutPage() {
 
   /**
    * Apple Pay requires tokenize() to run from the click handler without prior awaits.
-   * Order/session is already created before the wallet buttons render.
+   * The order is created only after the wallet sheet succeeds.
    */
   const payWithDigitalWallet = async (method: "apple" | "google") => {
-    if (!squareSession || !squareCheckoutRef.current || paying) return;
+    if (!squareCheckoutRef.current || paying) return;
     setPaying(true);
+    let orderId = pendingSquareOrderId;
     try {
       const tokenized =
         method === "apple"
           ? await squareCheckoutRef.current.tokenizeApplePay()
           : await squareCheckoutRef.current.tokenizeGooglePay();
-      await completeSquarePayment(tokenized.sourceId);
+      if (!orderId) {
+        const created = await createCheckoutOrder("square");
+        orderId = entityId(created.data.order);
+        setPendingSquareOrderId(orderId);
+      }
+      await completeSquarePayment(orderId, tokenized.sourceId);
     } catch (error) {
-      await handleSquarePayError(error);
+      await handleSquarePayError(error, orderId);
     } finally {
       setPaying(false);
     }
   };
 
   const cancelSquareCheckout = async () => {
-    if (!squareSession) return;
     toast("Payment was cancelled. Your cart is still saved.", "info");
-    await abandonPayment(squareSession.orderId);
-    setSquareSession(null);
-    autoStartedCardCheckout.current = false;
+    if (pendingSquareOrderId) {
+      await abandonPayment(pendingSquareOrderId);
+      setPendingSquareOrderId(null);
+    }
   };
-
-  // Start Square session once cart is synced and a quote is available.
-  useEffect(() => {
-    if (step !== 3) {
-      autoStartedCardCheckout.current = false;
-      return;
-    }
-    if (
-      paymentMethod !== "square" ||
-      !squareEnabled ||
-      undeliverable ||
-      !selected ||
-      squareSession ||
-      placeOrder.isPending ||
-      !cartReady ||
-      !quote.data
-    ) {
-      return;
-    }
-    if (autoStartedCardCheckout.current) return;
-    autoStartedCardCheckout.current = true;
-    placeOrder.mutate();
-  }, [
-    step,
-    paymentMethod,
-    squareEnabled,
-    undeliverable,
-    selected,
-    squareSession,
-    placeOrder.isPending,
-    cartReady,
-    quote.data,
-  ]);
 
   const cartData = cart.data?.data?.items.length ? cart.data.data : paying ? cartHold.current : cart.data?.data;
 
-  // Payment options (order create + Square attach) — delay loader to avoid a flash on fast responses.
+  // Payment form attach — delay loader to avoid a flash on fast responses.
   const paymentOptionsPending =
     step === 3 &&
     paymentMethod === "square" &&
     squareEnabled &&
     !undeliverable &&
-    (placeOrder.isPending || (Boolean(squareSession) && !cardReady));
+    Boolean(squareCheckout) &&
+    !cardReady;
   const showPaymentLoading = useDelayedShow(paymentOptionsPending, 200);
   const paymentLoadingImages = useMemo(
     () =>
@@ -1040,19 +988,6 @@ export function CheckoutPage() {
                     return;
                   }
                   setStep(3);
-                  // Start the Square session immediately — don't wait for the step-3 effect.
-                  if (
-                    paymentMethod === "square" &&
-                    squareEnabled &&
-                    !squareSession &&
-                    !placeOrder.isPending &&
-                    cartReady &&
-                    quote.data &&
-                    !autoStartedCardCheckout.current
-                  ) {
-                    autoStartedCardCheckout.current = true;
-                    placeOrder.mutate();
-                  }
                 }}
               >
                 Confirm address & continue →
@@ -1091,10 +1026,7 @@ export function CheckoutPage() {
                     className="mt-1 accent-yd-green"
                     name="checkout-payment-method"
                     checked={paymentMethod === "square"}
-                    onChange={() => {
-                      setPaymentMethod("square");
-                      autoStartedCardCheckout.current = false;
-                    }}
+                    onChange={() => setPaymentMethod("square")}
                   />
                   <span>
                     <p className="font-semibold">Pay securely</p>
@@ -1113,12 +1045,7 @@ export function CheckoutPage() {
                     className="mt-1 accent-yd-green"
                     name="checkout-payment-method"
                     checked={paymentMethod === "interac"}
-                    onChange={() => {
-                      if (squareSession) void abandonPayment(squareSession.orderId);
-                      setSquareSession(null);
-                      setPaymentMethod("interac");
-                      autoStartedCardCheckout.current = false;
-                    }}
+                    onChange={() => setPaymentMethod("interac")}
                   />
                   <span>
                     <p className="font-semibold">Interac e-Transfer</p>
@@ -1155,9 +1082,9 @@ export function CheckoutPage() {
                 <Button
                   className="w-full"
                   size="lg"
-                  loading={placeOrder.isPending}
+                  loading={placeInteracOrder.isPending}
                   disabled={undeliverable || !cartReady || quote.isFetching}
-                  onClick={() => placeOrder.mutate()}
+                  onClick={() => placeInteracOrder.mutate()}
                 >
                   Place order &amp; get transfer details →
                 </Button>
@@ -1172,7 +1099,7 @@ export function CheckoutPage() {
                     className={`space-y-3 ${showPaymentLoading ? "pointer-events-none opacity-0" : ""}`}
                     aria-hidden={showPaymentLoading}
                   >
-                    {squareSession || showPaymentLoading || placeOrder.isPending ? (
+                    {squareCheckout || showPaymentLoading ? (
                       <div className="relative space-y-2">
                         {applePayAvailable || googlePayAvailable ? (
                           <p className="text-sm font-semibold text-yd-ink">Express checkout</p>
@@ -1244,26 +1171,7 @@ export function CheckoutPage() {
                       . Canadian postal codes are alphanumeric (e.g. T2W 1A1).
                     </p>
                     <div id="square-card-container" className="min-h-[56px]" />
-                    {placeOrder.isError && !squareSession ? (
-                      <div className="space-y-2">
-                        <p className="text-xs text-yd-error">
-                          {(placeOrder.error as ApiError)?.message || "Unable to start card checkout."}
-                        </p>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          className="w-full"
-                          onClick={() => {
-                            autoStartedCardCheckout.current = false;
-                            placeOrder.reset();
-                            placeOrder.mutate();
-                          }}
-                        >
-                          Try again
-                        </Button>
-                      </div>
-                    ) : null}
-                    {squareSession ? (
+                    {squareCheckout ? (
                       <div className="flex flex-col gap-2 sm:flex-row">
                         <Button
                           type="button"

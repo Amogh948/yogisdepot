@@ -20,7 +20,33 @@ type DraftLine = {
   image?: string;
   unitPrice: number;
   quantity: number;
+  parentProductId?: string;
+  includedPerParent?: number;
 };
+
+function childChargePrice(parent: Product, childPrice: number): number {
+  if (parent.addChildPricesToParent === false && (parent.price ?? 0) > 0) return 0;
+  return childPrice;
+}
+
+function includedChildLines(parent: Product, parentQty: number): DraftLine[] {
+  const parentId = entityId(parent);
+  return (parent.childProducts || [])
+    .filter((child) => child.productId && child.productId !== parentId)
+    .map((child) => {
+      const per = Math.max(1, Math.floor(Number(child.quantity) || 1));
+      return {
+        key: `${parentId}-${child.productId}`,
+        productId: child.productId,
+        name: child.name || "Included item",
+        image: child.image,
+        unitPrice: childChargePrice(parent, Number(child.price || 0)),
+        quantity: parentQty * per,
+        parentProductId: parentId,
+        includedPerParent: per,
+      };
+    });
+}
 
 export function AdminCreateOrderPage() {
   const navigate = useNavigate();
@@ -58,25 +84,50 @@ export function AdminCreateOrderPage() {
     [lines],
   );
 
-  const addProduct = (product: Product) => {
+  const addProduct = async (product: Product) => {
     const id = entityId(product);
+    let source = product;
+    try {
+      const stack = await adminApi.productStack(id);
+      const data = stack.data as {
+        name?: string;
+        price?: number;
+        childProducts?: Product["childProducts"];
+        addChildPricesToParent?: boolean;
+      };
+      source = {
+        ...product,
+        name: data.name || product.name,
+        price: typeof data.price === "number" ? data.price : product.price,
+        childProducts: data.childProducts || product.childProducts,
+        addChildPricesToParent: data.addChildPricesToParent ?? product.addChildPricesToParent,
+      };
+    } catch {
+      source = product;
+    }
     setLines((current) => {
-      const existing = current.find((line) => line.productId === id);
+      const existing = current.find((line) => line.productId === id && !line.parentProductId);
       if (existing) {
-        return current.map((line) =>
-          line.productId === id ? { ...line, quantity: line.quantity + 1 } : line,
-        );
+        const quantity = existing.quantity + 1;
+        return current.map((line) => {
+          if (line.key === existing.key) return { ...line, quantity };
+          if (line.parentProductId === id) {
+            return { ...line, quantity: quantity * Math.max(1, line.includedPerParent || 1) };
+          }
+          return line;
+        });
       }
       return [
         ...current,
         {
           key: `${id}-${Date.now()}`,
           productId: id,
-          name: product.name,
-          image: product.thumbnail || product.images?.[0],
-          unitPrice: Number(product.price || 0),
+          name: source.name || product.name,
+          image: source.thumbnail || source.images?.[0] || product.thumbnail || product.images?.[0],
+          unitPrice: Number(source.price ?? product.price ?? 0),
           quantity: 1,
         },
+        ...includedChildLines(source, 1),
       ];
     });
   };
@@ -99,11 +150,13 @@ export function AdminCreateOrderPage() {
       const result = await adminApi.createOrder({
         customerId,
         addressId,
-        items: lines.map((line) => ({
-          productId: line.productId,
-          skuId: line.skuId,
-          quantity: line.quantity,
-        })),
+        items: lines
+          .filter((line) => !line.parentProductId)
+          .map((line) => ({
+            productId: line.productId,
+            skuId: line.skuId,
+            quantity: line.quantity,
+          })),
         paymentMethod,
         paymentStatus: paymentMethod === "manual" ? "paid" : paymentStatus,
         confirmOrder: paymentMethod === "manual" || paymentStatus === "paid",
@@ -204,7 +257,7 @@ export function AdminCreateOrderPage() {
               <button
                 key={entityId(product)}
                 type="button"
-                onClick={() => addProduct(product)}
+                onClick={() => void addProduct(product)}
                 className="flex w-full items-center gap-3 rounded-xl border border-yd-border px-3 py-2 text-left text-sm hover:border-yd-green/40"
               >
                 {product.thumbnail || product.images?.[0] ? (
@@ -225,37 +278,72 @@ export function AdminCreateOrderPage() {
         ) : null}
         {lines.length ? (
           <div className="space-y-2">
-            {lines.map((line) => (
-              <div key={line.key} className="flex items-center gap-3 rounded-xl border border-yd-border p-3">
-                {line.image ? (
-                  <img src={mediaUrl(line.image)} alt="" className="h-12 w-12 rounded-lg object-cover" />
-                ) : null}
-                <div className="flex-1">
-                  <p className="font-semibold text-yd-ink">{line.name}</p>
-                  <p className="text-xs text-yd-muted">{formatCad(line.unitPrice)} each</p>
+            {lines
+              .filter((line) => !line.parentProductId)
+              .map((line) => (
+                <div key={line.key} className="space-y-2">
+                  <div className="flex items-center gap-3 rounded-xl border border-yd-border p-3">
+                    {line.image ? (
+                      <img src={mediaUrl(line.image)} alt="" className="h-12 w-12 rounded-lg object-cover" />
+                    ) : null}
+                    <div className="flex-1">
+                      <p className="font-semibold text-yd-ink">{line.name}</p>
+                      <p className="text-xs text-yd-muted">{formatCad(line.unitPrice)} each</p>
+                    </div>
+                    <Input
+                      label="Qty"
+                      type="number"
+                      min={1}
+                      value={String(line.quantity)}
+                      onChange={(event) => {
+                        const quantity = Math.max(1, Number(event.target.value) || 1);
+                        setLines((current) =>
+                          current.map((row) => {
+                            if (row.key === line.key) return { ...row, quantity };
+                            if (row.parentProductId === line.productId) {
+                              return { ...row, quantity: quantity * Math.max(1, row.includedPerParent || 1) };
+                            }
+                            return row;
+                          }),
+                        );
+                      }}
+                      className="w-20"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() =>
+                        setLines((current) =>
+                          current.filter((row) => row.key !== line.key && row.parentProductId !== line.productId),
+                        )
+                      }
+                    >
+                      Remove
+                    </Button>
+                  </div>
+                  {lines
+                    .filter((child) => child.parentProductId === line.productId)
+                    .map((child) => (
+                      <div
+                        key={child.key}
+                        className="ml-6 flex items-center gap-3 rounded-xl border border-dashed border-yd-border bg-yd-cream/40 p-3"
+                      >
+                        {child.image ? (
+                          <img src={mediaUrl(child.image)} alt="" className="h-10 w-10 rounded-lg object-cover" />
+                        ) : (
+                          <div className="h-10 w-10 rounded-lg bg-white" />
+                        )}
+                        <div className="flex-1">
+                          <p className="font-semibold text-yd-ink">{child.name}</p>
+                          <p className="text-xs text-yd-muted">Included with {line.name}</p>
+                          <p className="text-xs text-yd-muted">
+                            Qty {child.quantity} · {formatCad(child.unitPrice)} each
+                          </p>
+                        </div>
+                      </div>
+                    ))}
                 </div>
-                <Input
-                  label="Qty"
-                  type="number"
-                  min={1}
-                  value={String(line.quantity)}
-                  onChange={(event) => {
-                    const quantity = Math.max(1, Number(event.target.value) || 1);
-                    setLines((current) =>
-                      current.map((row) => (row.key === line.key ? { ...row, quantity } : row)),
-                    );
-                  }}
-                  className="w-20"
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setLines((current) => current.filter((row) => row.key !== line.key))}
-                >
-                  Remove
-                </Button>
-              </div>
-            ))}
+              ))}
             <p className="text-sm text-yd-muted">
               Merchandise estimate {formatCad(estimatedTotal)} (before tax &amp; delivery)
             </p>

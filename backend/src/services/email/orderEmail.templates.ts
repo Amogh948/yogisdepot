@@ -4,6 +4,7 @@ export type EmailLineItem = {
   name: string;
   variant?: string;
   quantity: number;
+  unitPriceCents?: number;
   totalCents: number;
   /** Present when this line was included by a parent/kit product. */
   parentProductId?: string;
@@ -37,6 +38,7 @@ export type EmailBillInput = {
   taxJurisdiction?: string;
   taxComponents?: Array<{ type: string; taxAmountCents: number }>;
   totalCents: number;
+  totalLabel?: string;
 };
 
 export type BillRow = {
@@ -56,6 +58,10 @@ export type OrderConfirmationContent = {
   cardLast4?: string;
   cardBrand?: string;
   orderUrl: string;
+  awaitingPayment?: boolean;
+  interacEmail?: string;
+  interacPhone?: string;
+  interacInstructions?: string;
 };
 
 export type OrderStatusContent = {
@@ -192,7 +198,11 @@ export function confirmationBillRows(bill: EmailBillInput): BillRow[] {
       tone: "muted",
     });
   }
-  rows.push({ label: "Total paid", cents: bill.totalCents, tone: "total" });
+  rows.push({
+    label: bill.totalLabel || "Total paid",
+    cents: bill.totalCents,
+    tone: "total",
+  });
   return rows;
 }
 
@@ -282,9 +292,15 @@ export function buildOrderConfirmationEmail(input: OrderConfirmationContent): {
   text: string;
 } {
   const payment = paymentMethodLabel(input);
-  const rows = confirmationBillRows(input.bill);
+  const rows = confirmationBillRows({
+    ...input.bill,
+    totalLabel: input.bill.totalLabel || (input.awaitingPayment ? "Total due" : "Total paid"),
+  });
   const hello = greeting(input.customerName);
   const subject = `Your Yogi's Depot order ${input.orderNumber}`;
+  const intro = input.awaitingPayment
+    ? "We've received your order. Complete your Interac e-Transfer to confirm payment. Your order will be processed after we verify the transfer."
+    : "Thanks for your order. Payment was received and we're getting it ready.";
   const itemRows = input.items
     .map((item) => {
       const variant = item.variant ? ` · ${esc(item.variant)}` : "";
@@ -292,8 +308,12 @@ export function buildOrderConfirmationEmail(input: OrderConfirmationContent): {
       const included = item.parentProductId
         ? `<br /><span style="color:#6F6A63;font-size:12px;">Included with kit</span>`
         : "";
+      const unit =
+        item.unitPriceCents != null && Number.isFinite(item.unitPriceCents)
+          ? ` · ${esc(formatCadCents(item.unitPriceCents))} each`
+          : "";
       return `<tr>
-        <td style="padding:10px 0;border-bottom:1px solid #E7DED2;${indent}">${esc(item.name)}${variant}${included}<br /><span style="color:#6F6A63;">Qty ${esc(item.quantity)}</span></td>
+        <td style="padding:10px 0;border-bottom:1px solid #E7DED2;${indent}">${esc(item.name)}${variant}${included}<br /><span style="color:#6F6A63;">Qty ${esc(item.quantity)}${unit}</span></td>
         <td style="padding:10px 0;border-bottom:1px solid #E7DED2;text-align:right;white-space:nowrap;">${esc(formatCadCents(item.totalCents))}</td>
       </tr>`;
     })
@@ -314,18 +334,35 @@ export function buildOrderConfirmationEmail(input: OrderConfirmationContent): {
   const addressHtml = addressLines(input.address)
     .map((line) => esc(line))
     .join("<br />");
+  const interacLines = [
+    input.interacInstructions || "",
+    input.interacEmail ? `Send to email: ${input.interacEmail}` : "",
+    input.interacPhone ? `Or phone: ${input.interacPhone}` : "",
+    input.awaitingPayment ? `Include ${input.orderNumber} in the transfer message.` : "",
+  ].filter((line) => line.trim().length > 0);
+  const interacHtml = input.awaitingPayment && interacLines.length
+    ? `<div style="margin:16px 0 0;padding:12px 14px;background:#FAF7F1;border-radius:12px;">
+        <h2 style="font-size:16px;margin:0 0 8px;color:#183C2B;">Interac e-Transfer</h2>
+        ${interacLines.map((line) => `<p style="margin:0 0 6px;">${esc(line)}</p>`).join("")}
+      </div>`
+    : "";
   const html = layout({
-    preheader: `Order ${input.orderNumber} is confirmed. Estimated delivery ${input.estimatedDelivery}.`,
-    title: "Order confirmed",
+    preheader: input.awaitingPayment
+      ? `Order ${input.orderNumber} is placed. Complete your Interac e-Transfer to confirm.`
+      : `Order ${input.orderNumber} is confirmed. Estimated delivery ${input.estimatedDelivery}.`,
+    title: input.awaitingPayment ? "Order received" : "Order confirmed",
     innerHtml: `
       <p style="margin:0 0 12px;">${esc(hello)}</p>
-      <p style="margin:0 0 16px;">Thanks for your order. Payment was received and we're getting it ready.</p>
+      <p style="margin:0 0 16px;">${esc(intro)}</p>
       <p style="margin:0 0 4px;"><strong>Order ${esc(input.orderNumber)}</strong></p>
       <p style="margin:0 0 4px;">Estimated delivery: ${esc(input.estimatedDelivery)}</p>
       <p style="margin:0 0 18px;">Payment: ${esc(payment)}</p>
       ${(input.bill.productDiscountCents || 0) > 0 ? `<p style="margin:0 0 12px;color:#287A43;">You saved ${esc(formatCadCents(input.bill.productDiscountCents || 0))} off MRP.</p>` : ""}
+      <h2 style="font-size:16px;margin:0 0 8px;color:#183C2B;">Items</h2>
       <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${itemRows}</table>
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:16px;">${billRows}</table>
+      <h2 style="font-size:16px;margin:20px 0 8px;color:#183C2B;">Bill breakdown</h2>
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0">${billRows}</table>
+      ${interacHtml}
       <h2 style="font-size:16px;margin:24px 0 8px;color:#183C2B;">Delivery address</h2>
       <p style="margin:0;">${addressHtml}</p>
       ${button(input.orderUrl, "View your order")}
@@ -335,14 +372,18 @@ export function buildOrderConfirmationEmail(input: OrderConfirmationContent): {
     .map((item) => {
       const variant = item.variant ? ` (${item.variant})` : "";
       const prefix = item.parentProductId ? "  · included: " : "- ";
-      return `${prefix}${item.name}${variant} × ${item.quantity} — ${formatCadCents(item.totalCents)}`;
+      const unit =
+        item.unitPriceCents != null && Number.isFinite(item.unitPriceCents)
+          ? ` @ ${formatCadCents(item.unitPriceCents)}`
+          : "";
+      return `${prefix}${item.name}${variant} × ${item.quantity}${unit} — ${formatCadCents(item.totalCents)}`;
     })
     .join("\n");
   const textBill = rows.map((row) => `${row.label}: ${moneyText(row.cents, row.tone)}`).join("\n");
   const text = [
     hello,
     "",
-    "Thanks for your order. Payment was received and we're getting it ready.",
+    intro,
     "",
     `Order ${input.orderNumber}`,
     `Estimated delivery: ${input.estimatedDelivery}`,
@@ -354,7 +395,9 @@ export function buildOrderConfirmationEmail(input: OrderConfirmationContent): {
     "Items",
     textItems,
     "",
+    "Bill breakdown",
     textBill,
+    ...(input.awaitingPayment && interacLines.length ? ["", "Interac e-Transfer", ...interacLines] : []),
     "",
     "Delivery address",
     addressLines(input.address).join("\n"),

@@ -56,7 +56,7 @@ export async function toPublicProduct(product: ProductDocument) {
   return json;
 }
 
-async function attachChildProductSummaries(products: ProductDocument[], jsons: Record<string, unknown>[]) {
+export async function attachChildProductSummaries(products: ProductDocument[], jsons: Record<string, unknown>[]) {
   const ids = new Set<string>();
   for (const product of products) {
     for (const link of product.childProducts || []) {
@@ -172,7 +172,9 @@ export const vendorProductController = {
 export const adminProductController = {
   list: asyncHandler(async (req: Request, res: Response) => {
     const result = await productService.list(req.query, { includeInactive: true });
-    sendSuccess(res, result.data, "Products fetched successfully", 200, result.pagination);
+    const jsons = result.data.map((product) => product.toJSON() as Record<string, unknown>);
+    const data = await attachChildProductSummaries(result.data, jsons);
+    sendSuccess(res, data, "Products fetched successfully", 200, result.pagination);
   }),
 
   create: asyncHandler(async (req: Request, res: Response) => {

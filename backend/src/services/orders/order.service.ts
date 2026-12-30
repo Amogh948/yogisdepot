@@ -16,6 +16,7 @@ import { Cart } from "../../models/Cart";
 import { CouponRedemption } from "../../models/CouponRedemption";
 import { Order, OrderDocument, ShippingAddressSnapshot } from "../../models/Order";
 import { Product } from "../../models/Product";
+import { Sku } from "../../models/Sku";
 import { User } from "../../models/User";
 import { Vendor } from "../../models/Vendor";
 import type { AdminOrderPaymentMethod, OrderPaymentMethod } from "../../config/constants";
@@ -29,10 +30,55 @@ import { notificationService } from "../notifications/notification.service";
 import { queueOrderConfirmationEmail, queueOrderStatusEmail } from "../email/orderEmail.service";
 import { cartService } from "../cart/cart.service";
 import { checkoutPricingService } from "../checkout/checkoutPricing.service";
+import { skuOfferService } from "../catalog/skuOffer.service";
 import { deliveryLocationService } from "../delivery/deliveryLocation.service";
 import { inventoryReservationService } from "../inventory/inventoryReservation.service";
 import { scratchService } from "../scratch/scratch.service";
 import { buildPagination, parsePagination } from "../../utils/pagination";
+
+type AdminOrderItemInput = {
+  skuId?: string;
+  productId?: string;
+  quantity: number;
+  parentProductId?: string;
+};
+
+/** Match customer cart behavior: parent kits always include their child products. */
+async function expandIncludedOrderItems(items: AdminOrderItemInput[]): Promise<AdminOrderItemInput[]> {
+  const expanded: AdminOrderItemInput[] = [];
+  for (const item of items) {
+    if (item.parentProductId) continue;
+    let productId = item.productId ? String(item.productId) : "";
+    if (!productId && item.skuId) {
+      const sku = await Sku.findById(item.skuId).select("productId");
+      productId = sku?.productId ? String(sku.productId) : "";
+    }
+    expanded.push({
+      skuId: item.skuId,
+      productId: productId || item.productId,
+      quantity: item.quantity,
+    });
+    if (!productId) continue;
+    const parent = await Product.findById(productId).select("childProducts");
+    for (const link of parent?.childProducts || []) {
+      const childId = String(link.productId);
+      if (!childId || childId === productId) continue;
+      const child = await Product.findById(childId).select("name isActive");
+      if (!child || child.isActive === false) {
+        throw new BadRequestError("An included product is no longer available");
+      }
+      const per = Math.max(1, Math.floor(Number(link.quantity) || 1));
+      const sku = await skuOfferService.resolveSkuForProductId(childId);
+      expanded.push({
+        productId: childId,
+        skuId: sku ? String(sku._id) : undefined,
+        quantity: item.quantity * per,
+        parentProductId: productId,
+      });
+    }
+  }
+  return expanded;
+}
 
 export const orderService = {
   async quote(
@@ -346,7 +392,7 @@ export const orderService = {
       }
     }
 
-    if (createdOrder.paymentStatus === "paid") {
+    if (createdOrder.paymentStatus === "paid" || createdOrder.paymentMethod === "interac") {
       queueOrderConfirmationEmail(String(createdOrder._id));
     }
 
@@ -379,7 +425,7 @@ export const orderService = {
     customerId: string;
     addressId?: string;
     shippingAddress?: ShippingAddressSnapshot;
-    items: Array<{ skuId?: string; productId?: string; quantity: number }>;
+    items: AdminOrderItemInput[];
     paymentMethod: AdminOrderPaymentMethod;
     paymentStatus?: "pending" | "paid";
     deliverySpeed?: "standard" | "superfast";
@@ -419,7 +465,7 @@ export const orderService = {
 
     const quote = await checkoutPricingService.quoteItems({
       userId: input.customerId,
-      items: input.items,
+      items: await expandIncludedOrderItems(input.items),
       deliverySpeed: input.deliverySpeed || "standard",
       shippingDestination: {
         country: shippingAddress.country,
@@ -515,6 +561,8 @@ export const orderService = {
 
     if (paymentStatus === "paid") {
       await inventoryReservationService.markSold(String(created._id));
+    }
+    if (paymentStatus === "paid" || created.paymentMethod === "interac") {
       queueOrderConfirmationEmail(String(created._id));
     }
 

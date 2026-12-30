@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { enqueueEmail, sendWithRetry } from "./mailer.service";
-import { shouldEmailOrderStatus } from "./orderEmail.service";
+import { billFromOrder, centsFromStored, emailItemsFromOrder, shouldEmailOrderStatus } from "./orderEmail.service";
+import type { OrderDocument } from "../../models/Order";
 
 describe("sendWithRetry", () => {
   it("succeeds after a transient failure", async () => {
@@ -48,5 +49,42 @@ describe("status email policy", () => {
     expect(shouldEmailOrderStatus("out_for_delivery")).toBe(true);
     expect(shouldEmailOrderStatus("delivered")).toBe(true);
     expect(shouldEmailOrderStatus("cancelled")).toBe(true);
+  });
+});
+
+describe("order email bill mapping", () => {
+  it("falls back to legacy dollar fields when cents are missing", () => {
+    expect(centsFromStored(0, 12.5)).toBe(1250);
+    expect(centsFromStored(undefined, 4)).toBe(400);
+    expect(centsFromStored(199, 9.99)).toBe(199);
+  });
+
+  it("maps item prices and bill totals from mixed stored fields", () => {
+    const order = {
+      items: [
+        {
+          productName: "Rice",
+          quantity: 2,
+          unitPrice: 5.5,
+          totalPrice: 11,
+        },
+      ],
+      subtotal: 11,
+      deliveryFeeCents: 0,
+      shippingFee: 4.99,
+      tax: 0.55,
+      total: 16.54,
+      paymentMethod: "interac",
+      paymentStatus: "pending",
+    } as unknown as OrderDocument;
+    const items = emailItemsFromOrder(order);
+    expect(items[0]?.unitPriceCents).toBe(550);
+    expect(items[0]?.totalCents).toBe(1100);
+    const bill = billFromOrder(order);
+    expect(bill.subtotalCents).toBe(1100);
+    expect(bill.deliveryFeeCents).toBe(499);
+    expect(bill.taxCents).toBe(55);
+    expect(bill.totalCents).toBe(1654);
+    expect(bill.totalLabel).toBe("Total due");
   });
 });

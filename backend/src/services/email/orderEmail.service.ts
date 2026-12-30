@@ -100,25 +100,59 @@ async function deliveryLabelFor(order: OrderDocument): Promise<string> {
   }
 }
 
-function billFromOrder(order: OrderDocument): EmailBillInput {
+/** Prefer stored cents; fall back to legacy dollar fields when cents are missing or zero. */
+export function centsFromStored(cents?: number | null, dollars?: number | null): number {
+  const fromCents = typeof cents === "number" && Number.isFinite(cents) ? Math.round(cents) : 0;
+  const fromDollars =
+    typeof dollars === "number" && Number.isFinite(dollars) ? Math.round(dollars * 100) : 0;
+  if (fromCents !== 0) return fromCents;
+  if (fromDollars !== 0) return fromDollars;
+  return fromCents;
+}
+
+export function emailItemsFromOrder(order: Pick<OrderDocument, "items">) {
+  return (order.items || []).map((item) => {
+    const quantity = Math.max(1, Number(item.quantity) || 1);
+    const unitPriceCents = centsFromStored(item.unitPriceCents ?? item.finalUnitPriceCents, item.unitPrice);
+    const totalCents =
+      centsFromStored(item.totalAmountCents, item.totalPrice) || unitPriceCents * quantity;
+    return {
+      name: item.productName,
+      variant: item.variantName,
+      quantity,
+      unitPriceCents,
+      totalCents,
+      productId: item.productId ? String(item.productId) : undefined,
+      parentProductId: item.parentProductId ? String(item.parentProductId) : undefined,
+    };
+  });
+}
+
+export function billFromOrder(order: OrderDocument): EmailBillInput {
+  const couponDiscountCents = centsFromStored(
+    order.couponDiscountCents || order.coupon?.amountCents,
+    order.coupon?.amount,
+  );
+  const awaitingPayment = order.paymentMethod === "interac" && order.paymentStatus !== "paid";
   return {
-    subtotalCents: order.subtotalCents || 0,
+    subtotalCents: centsFromStored(order.subtotalCents, order.subtotal),
     productDiscountCents: order.productDiscountCents || 0,
-    couponDiscountCents: order.couponDiscountCents || order.coupon?.amountCents || 0,
+    couponDiscountCents,
     couponCode: order.coupon?.code,
     scratchDiscountCents: order.scratchDiscountCents || 0,
     scratchRewardCode: order.scratchRewardCode,
     platformFeeCents: order.platformFeeCents || 0,
     handlingFeeCents: order.handlingFeeCents || 0,
-    deliveryFeeCents: order.deliveryFeeCents || 0,
+    deliveryFeeCents: centsFromStored(order.deliveryFeeCents, order.shippingFee),
     deliverySpeed: order.deliverySpeed,
-    taxCents: order.taxCents || 0,
+    taxCents: centsFromStored(order.taxCents, order.tax),
     taxJurisdiction: order.taxSnapshot?.jurisdiction,
     taxComponents: order.taxSnapshot?.components?.map((component) => ({
       type: component.type,
       taxAmountCents: component.taxAmountCents,
     })),
-    totalCents: order.totalCents || 0,
+    totalCents: centsFromStored(order.totalCents, order.total),
+    totalLabel: awaitingPayment ? "Total due" : "Total paid",
   };
 }
 
@@ -128,7 +162,10 @@ async function deliverOrderConfirmation(orderId: string): Promise<void> {
       {
         _id: orderId,
         confirmationEmailQueuedAt: { $exists: false },
-        paymentStatus: { $in: ["paid", "refunded"] },
+        $or: [
+          { paymentStatus: { $in: ["paid", "refunded"] } },
+          { paymentMethod: "interac", paymentStatus: "pending" },
+        ],
       },
       { $set: { confirmationEmailQueuedAt: new Date() } },
     );
@@ -141,18 +178,12 @@ async function deliverOrderConfirmation(orderId: string): Promise<void> {
       getPlatformSettings(),
     ]);
 
+    const awaitingPayment = order.paymentMethod === "interac" && order.paymentStatus !== "paid";
     if (recipient) {
       const message = buildOrderConfirmationEmail({
         orderNumber: order.orderNumber,
         customerName: recipient.firstName,
-        items: order.items.map((item) => ({
-          name: item.productName,
-          variant: item.variantName,
-          quantity: item.quantity,
-          totalCents: item.totalAmountCents || 0,
-          productId: item.productId ? String(item.productId) : undefined,
-          parentProductId: item.parentProductId ? String(item.parentProductId) : undefined,
-        })),
+        items: emailItemsFromOrder(order),
         bill: billFromOrder(order),
         address: order.shippingAddress,
         estimatedDelivery: deliveryLabel,
@@ -160,6 +191,10 @@ async function deliverOrderConfirmation(orderId: string): Promise<void> {
         cardLast4: card.last4,
         cardBrand: card.brand,
         orderUrl: orderPageUrl(String(order._id)),
+        awaitingPayment,
+        interacEmail: awaitingPayment ? settings.interacEmail : undefined,
+        interacPhone: awaitingPayment ? settings.interacPhone : undefined,
+        interacInstructions: awaitingPayment ? settings.interacInstructions : undefined,
       });
       const result = await sendEmail({ to: recipient.email, ...message });
       logger.info("Order confirmation email finished", {
@@ -183,7 +218,7 @@ async function deliverOrderConfirmation(orderId: string): Promise<void> {
         orderNumber: order.orderNumber,
         customerName: recipient?.firstName,
         customerEmail: recipient?.email,
-        totalCents: order.totalCents || 0,
+        totalCents: centsFromStored(order.totalCents, order.total),
         itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
         orderUrl: `${env.CLIENT_URL.replace(/\/$/, "")}/admin/orders/${orderId}`,
       });
